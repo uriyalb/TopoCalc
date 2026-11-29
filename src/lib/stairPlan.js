@@ -1,0 +1,447 @@
+// Drawings of a computed stair: a plan (with turning landings) and a section unfolded along
+// the walking line. Pure geometry — the stair itself comes from lib/stairs.js unchanged.
+//
+// Everything is in centimetres, x to the right and y up (CAD convention). The output is a list
+// of layered primitives that the screen preview, the DXF writer and the SVG writer all draw,
+// so the three always match.
+//
+// Annotation sizes (text, ticks, offsets) follow a drawing scale, e.g. 50 for 1:50, so that
+// they come out at a normal size on paper: 2.5 mm text at 1:50 is 12.5 cm in the drawing.
+
+export const TURNS = ["straight", "left", "right", "uleft", "uright"];
+export const TURN_LABELS = {
+  straight: "Straight on",
+  left: "Turn left",
+  right: "Turn right",
+  uleft: "U-turn left",
+  uright: "U-turn right",
+};
+export const MIRROR = { straight: "straight", left: "right", right: "left", uleft: "uright", uright: "uleft" };
+export const nextTurn = (t) => TURNS[(TURNS.indexOf(t) + 1) % TURNS.length];
+
+export const LAYERS = {
+  OUTLINE: "STAIR-OUTLINE",
+  RISERS: "STAIR-RISERS",
+  WALKLINE: "STAIR-WALKLINE",
+  NUMBERS: "STAIR-NUMBERS",
+  LEVELS: "STAIR-LEVELS",
+  TEXT: "STAIR-TEXT",
+  DIM: "STAIR-DIM",
+  SECTION: "STAIR-SECTION",
+};
+
+const EPS = 1e-6;
+// Headings: east, north, west, south. The left of heading h is heading h + 1.
+const DIRS = [
+  [1, 0],
+  [0, 1],
+  [-1, 0],
+  [0, -1],
+];
+
+/** Point at distance s along heading h and t to its left, from c. */
+const at = (c, h, s, t) => {
+  const d = DIRS[h];
+  const n = DIRS[(h + 1) % 4];
+  return { x: c.x + d[0] * s + n[0] * t, y: c.y + d[1] * s + n[1] * t };
+};
+const vec = (h) => ({ x: DIRS[h][0], y: DIRS[h][1] });
+
+function rectFrame(c, h, s0, s1, t0, t1) {
+  const pts = [at(c, h, s0, t0), at(c, h, s1, t0), at(c, h, s1, t1), at(c, h, s0, t1)];
+  const xs = pts.map((p) => p.x);
+  const ys = pts.map((p) => p.y);
+  return { pts, box: { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) } };
+}
+
+const overlapArea = (a, b) => {
+  const w = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX);
+  const h = Math.min(a.maxY, b.maxY) - Math.max(a.minY, b.minY);
+  return w > EPS && h > EPS ? w * h : 0;
+};
+
+const fmt2 = (v) => (Math.round(v * 100) / 100).toFixed(2);
+/** A site level in metres with its sign, e.g. +0.83 or −0.30. */
+export const fmtLevel = (cm) => {
+  const v = Math.round(cm) / 100;
+  return `${v < 0 ? "−" : "+"}${Math.abs(v).toFixed(2)}`;
+};
+/** A length as written on dimensions, in the drawing's unit. */
+export const fmtLen = (cm, units = "m") =>
+  units === "mm" ? `${Math.round(cm * 10)}` : units === "cm" ? `${parseFloat(cm.toFixed(1))}` : fmt2(cm / 100);
+const fmtCm = (v) => `${parseFloat((Math.round(v * 10) / 10).toFixed(1))}`;
+
+/**
+ * The pieces of the stair in plan, walking up: flights and landings, each an axis-aligned rectangle.
+ * Turning landings: an L landing is a square of side max(landing length, width); a U landing is as
+ * deep as an L landing and spans both flights, the return flight running back alongside the first.
+ */
+export function layoutPieces(stair, { landingLength, width, turns = [] }) {
+  const { flights, tread } = stair;
+  const w = width;
+  const pieces = [];
+  let c = { x: 0, y: 0 };
+  let h = 0;
+  flights.forEach((risers, i) => {
+    const L = Math.max(0, (risers - 1) * tread);
+    pieces.push({ kind: "flight", index: i, id: `f${i}`, c, h, length: L, risers, ...rectFrame(c, h, 0, L, -w / 2, w / 2) });
+    c = at(c, h, L, 0);
+    if (i < flights.length - 1) {
+      const turn = turns[i] ?? "straight";
+      const a = turn === "straight" ? landingLength : Math.max(landingLength, w);
+      const piece = { kind: "landing", index: i, id: `l${i}`, c, h, turn, depth: a };
+      if (turn === "straight") {
+        Object.assign(piece, rectFrame(c, h, 0, a, -w / 2, w / 2), { walk: [at(c, h, a, 0)] });
+        c = at(c, h, a, 0);
+      } else if (turn === "left" || turn === "right") {
+        const sgn = turn === "left" ? 1 : -1;
+        const t0 = sgn > 0 ? -w / 2 : w / 2 - a;
+        const t1 = sgn > 0 ? a - w / 2 : w / 2;
+        Object.assign(piece, rectFrame(c, h, 0, a, t0, t1));
+        const corner = at(c, h, a - w / 2, 0);
+        const next = at(c, h, a - w / 2, sgn * (a - w / 2));
+        piece.walk = [corner, next];
+        c = next;
+        h = (h + (sgn > 0 ? 1 : 3)) % 4;
+      } else {
+        const sgn = turn === "uleft" ? 1 : -1;
+        const t0 = sgn > 0 ? -w / 2 : -w * 1.5;
+        const t1 = sgn > 0 ? w * 1.5 : w / 2;
+        Object.assign(piece, rectFrame(c, h, 0, a, t0, t1));
+        const p1 = at(c, h, a / 2, 0);
+        const p2 = at(c, h, a / 2, sgn * w);
+        const next = at(c, h, 0, sgn * w);
+        piece.walk = [p1, p2, next];
+        c = next;
+        h = (h + 2) % 4;
+      }
+      pieces.push(piece);
+    }
+  });
+  return pieces;
+}
+
+/** Pairs of pieces that are not next to each other in the walk but overlap in plan. */
+export function findOverlaps(pieces) {
+  const out = [];
+  for (let i = 0; i < pieces.length; i++) {
+    for (let j = i + 2; j < pieces.length; j++) {
+      if (overlapArea(pieces[i].box, pieces[j].box) > 1) out.push([pieces[i], pieces[j]]);
+    }
+  }
+  return out;
+}
+
+const boundsOf = (boxes) => ({
+  minX: Math.min(...boxes.map((b) => b.minX)),
+  maxX: Math.max(...boxes.map((b) => b.maxX)),
+  minY: Math.min(...boxes.map((b) => b.minY)),
+  maxY: Math.max(...boxes.map((b) => b.maxY)),
+});
+
+/** Annotation sizes for a drawing scale (e.g. 50 for 1:50), in cm of the drawing. */
+export const annotationSizes = (scale) => ({
+  text: 0.25 * scale, // 2.5 mm on paper
+  small: 0.18 * scale, // 1.8 mm
+  tick: 0.15 * scale,
+  gap: 0.8 * scale, // dimension line offset from the object
+  ext: 0.15 * scale, // extension line overshoot
+  extGap: 0.1 * scale, // gap between the object and an extension line
+  level: 0.18 * scale, // level triangle size
+  dot: 0.12 * scale,
+  arrow: 0.35 * scale,
+});
+
+// ---- primitive builders ----
+
+function makeKit(prims, A) {
+  const line = (layer, a, b, tag) => prims.push({ t: "line", layer, a, b, tag });
+  const poly = (layer, pts, closed, tag) => prims.push({ t: "poly", layer, pts, closed, tag });
+  const text = (layer, p, str, h, opts = {}) =>
+    prims.push({ t: "text", layer, p, text: str, h, rot: opts.rot ?? 0, align: opts.align ?? "center", valign: opts.valign ?? "middle", tag: opts.tag });
+
+  /** Upright angle (deg) for text running along u, and the "up" direction of that text. */
+  const readable = (u) => {
+    let ang = (Math.atan2(u.y, u.x) * 180) / Math.PI;
+    if (ang > 90 + EPS) ang -= 180;
+    if (ang <= -90 + EPS) ang += 180;
+    const r = (ang * Math.PI) / 180;
+    return { ang, up: { x: -Math.sin(r), y: Math.cos(r) } };
+  };
+
+  /** Dimension from p1 to p2, drawn on the `side` (unit vector) at distance `off`, with architectural ticks. */
+  const dim = (p1, p2, side, off, label, tag) => {
+    const q1 = { x: p1.x + side.x * off, y: p1.y + side.y * off };
+    const q2 = { x: p2.x + side.x * off, y: p2.y + side.y * off };
+    const len = Math.hypot(q2.x - q1.x, q2.y - q1.y);
+    if (len < EPS) return;
+    const u = { x: (q2.x - q1.x) / len, y: (q2.y - q1.y) / len };
+    const ext = (p, q) =>
+      line(LAYERS.DIM, { x: p.x + side.x * A.extGap, y: p.y + side.y * A.extGap }, { x: q.x + side.x * A.ext, y: q.y + side.y * A.ext }, tag);
+    if (off > A.extGap + EPS) {
+      ext(p1, q1);
+      ext(p2, q2);
+    }
+    // the dimension line runs a little past each extension line, as on drawings
+    line(LAYERS.DIM, { x: q1.x - u.x * A.ext, y: q1.y - u.y * A.ext }, { x: q2.x + u.x * A.ext, y: q2.y + u.y * A.ext }, tag);
+    const tv = { x: ((u.x + side.x) * A.tick) / 2, y: ((u.y + side.y) * A.tick) / 2 };
+    for (const q of [q1, q2]) line(LAYERS.DIM, { x: q.x - tv.x, y: q.y - tv.y }, { x: q.x + tv.x, y: q.y + tv.y }, tag);
+    const { ang, up } = readable(u);
+    const outward = up.x * side.x + up.y * side.y > 0;
+    const g = A.small * 0.35;
+    const m = { x: (q1.x + q2.x) / 2 + side.x * g, y: (q1.y + q2.y) / 2 + side.y * g };
+    text(LAYERS.DIM, m, label, A.small, { rot: ang, valign: outward ? "baseline" : "top", tag });
+  };
+
+  /** Level mark: a small solid triangle pointing at the spot, the level written beside it. */
+  const level = (p, value, opts = {}) => {
+    const s = A.level;
+    prims.push({ t: "solid", layer: LAYERS.LEVELS, pts: [p, { x: p.x - s * 0.6, y: p.y + s }, { x: p.x + s * 0.6, y: p.y + s }], tag: opts.tag });
+    line(LAYERS.LEVELS, { x: p.x - s * 0.6, y: p.y + s }, { x: p.x + s * 2.2 + A.text * 2.2, y: p.y + s }, opts.tag);
+    text(LAYERS.LEVELS, { x: p.x + s, y: p.y + s + A.small * 0.35 }, fmtLevel(value), A.small, { align: "left", valign: "baseline", tag: opts.tag });
+  };
+
+  return { line, poly, text, dim, level, readable };
+}
+
+/** Is the strip just beyond side `sgn` (±1, left/right) of a piece free of other pieces? */
+function sideIsFree(piece, sgn, pieces, w, probe) {
+  const t0 = sgn > 0 ? w / 2 : -w / 2 - probe;
+  const t1 = sgn > 0 ? w / 2 + probe : -w / 2;
+  const { box } = rectFrame(piece.c, piece.h, 0, Math.max(piece.length ?? piece.depth, 1), t0, t1);
+  return pieces.every((o) => o === piece || overlapArea(o.box, box) <= 1);
+}
+
+/**
+ * Plan and unfolded section of a stair.
+ * @param stair     result of buildStair()
+ * @param opts      { landingLength, width, turns, baseLevel (cm), scale (e.g. 50), units ('m'|'cm'|'mm') }
+ */
+export function buildStairDrawing(stair, { landingLength, width, turns = [], baseLevel = 0, scale = 50, units = "m" }) {
+  const A = annotationSizes(scale);
+  const w = width;
+  const { tread, riser, flights } = stair;
+  const pieces = layoutPieces(stair, { landingLength, width: w, turns });
+  const overlaps = findOverlaps(pieces);
+  const footprint = boundsOf(pieces.map((p) => p.box));
+  const hasTurns = turns.slice(0, flights.length - 1).some((t) => t && t !== "straight");
+
+  // Levels at the start of each flight, and at the top
+  const levels = [];
+  let acc = 0;
+  flights.forEach((r) => {
+    levels.push(acc);
+    acc += r * riser;
+  });
+  const topLevel = acc;
+
+  // ---------------- PLAN ----------------
+  const plan = [];
+  const P = makeKit(plan, A);
+  const probe = A.gap * 2;
+  let stepNo = 0;
+  const walk = [{ x: 0, y: 0 }];
+  const flightPieces = pieces.filter((p) => p.kind === "flight");
+  const landingPieces = pieces.filter((p) => p.kind === "landing");
+
+  for (const p of pieces) {
+    if (p.kind === "flight") {
+      const { c, h, length: L, risers, id } = p;
+      if (L > EPS) P.poly(LAYERS.OUTLINE, p.pts, true, id);
+      for (let k = 0; k < risers; k++) P.line(LAYERS.RISERS, at(c, h, k * tread, -w / 2), at(c, h, k * tread, w / 2), id);
+      const { ang } = P.readable(vec(h));
+      for (let k = 0; k < risers; k++) {
+        stepNo++;
+        P.text(LAYERS.NUMBERS, at(c, h, k * tread + tread / 2, w / 4), `${stepNo}`, A.small, { rot: ang, tag: id });
+      }
+      walk.push(at(c, h, L, 0));
+
+      // Dimension on a free side (right first), the note on the other free side or beyond the dimension.
+      // A flight boxed in on both sides (the middle of a switchback) gets its note inside and no
+      // dimension: the overall dimensions and the run breakdown carry it.
+      const right = sideIsFree(p, -1, pieces, w, probe);
+      const left = sideIsFree(p, 1, pieces, w, probe);
+      const note = `${risers}R ${fmtCm(riser)}/${fmtCm(tread)}`;
+      if (right || left) {
+        const dimSide = right ? -1 : 1;
+        const n = vec((h + 1) % 4);
+        const side = { x: n.x * dimSide, y: n.y * dimSide };
+        if (L > EPS) P.dim(at(c, h, 0, (dimSide * w) / 2), at(c, h, L, (dimSide * w) / 2), side, A.gap, fmtLen(L, units), id);
+        const noteSide = right && left ? 1 : dimSide;
+        const noteOff = right && left ? w / 2 + A.text : w / 2 + A.gap + A.text * 1.6;
+        P.text(LAYERS.TEXT, at(c, h, L / 2, noteSide * noteOff), note, A.text, { rot: ang, tag: id });
+      } else {
+        P.text(LAYERS.TEXT, at(c, h, L / 2, -w / 4), note, A.small, { rot: ang, tag: id });
+      }
+    } else {
+      const { c, h, depth: a, turn, id } = p;
+      P.poly(LAYERS.OUTLINE, p.pts, true, id);
+      walk.push(...p.walk);
+      // Level mark inside the landing, clear of the walking line. Its text runs to the right,
+      // so it starts at the landing's left edge.
+      const lv = levels[p.index + 1];
+      const guide =
+        turn === "straight" ? at(c, h, a / 2, -w / 4) : turn === "left" ? at(c, h, (a - w / 2) / 2, -w / 4) : turn === "right" ? at(c, h, (a - w / 2) / 2, w / 4) : at(c, h, a / 4, turn === "uleft" ? w / 2 : -w / 2);
+      const horizontal = DIRS[h][1] === 0; // walking east or west
+      const spot = {
+        x: p.box.minX + A.level,
+        y: horizontal || turn === "uleft" || turn === "uright" ? guide.y : (p.box.minY + p.box.maxY) / 2,
+      };
+      P.level(spot, baseLevel + lv, { tag: id });
+      if (turn === "straight") {
+        const right = sideIsFree(p, -1, pieces, w, probe);
+        const sgn = right ? -1 : 1;
+        const n = vec((h + 1) % 4);
+        P.dim(at(c, h, 0, (sgn * w) / 2), at(c, h, a, (sgn * w) / 2), { x: n.x * sgn, y: n.y * sgn }, A.gap, fmtLen(a, units), id);
+      }
+    }
+  }
+
+  // Walking line: dot at the bottom, arrow at the top, UP beside the start
+  P.poly(LAYERS.WALKLINE, walk, false);
+  plan.push({ t: "circle", layer: LAYERS.WALKLINE, c: walk[0], r: A.dot });
+  const last = flightPieces[flightPieces.length - 1];
+  const end = walk[walk.length - 1];
+  const dEnd = vec(last.h);
+  const nEnd = vec((last.h + 1) % 4);
+  const base = { x: end.x - dEnd.x * A.arrow, y: end.y - dEnd.y * A.arrow };
+  plan.push({
+    t: "solid",
+    layer: LAYERS.WALKLINE,
+    pts: [end, { x: base.x + nEnd.x * A.arrow * 0.3, y: base.y + nEnd.y * A.arrow * 0.3 }, { x: base.x - nEnd.x * A.arrow * 0.3, y: base.y - nEnd.y * A.arrow * 0.3 }],
+  });
+  P.text(LAYERS.WALKLINE, at({ x: 0, y: 0 }, 0, Math.min(tread / 2, A.text * 1.5), -w / 4), "UP", A.small, { rot: 0 });
+
+  // Width across the bottom of the first flight
+  P.dim({ x: 0, y: -w / 2 }, { x: 0, y: w / 2 }, { x: -1, y: 0 }, A.gap, fmtLen(w, units), "width");
+  // Bottom and top levels, just outside the stair
+  P.level({ x: -A.gap * 1.6 - A.text * 3, y: 0 }, baseLevel, { tag: "bottom" });
+  P.level(at(end, last.h, A.gap * 0.8 + A.text, 0), baseLevel + topLevel, { tag: "top" });
+
+  // Overall footprint (only adds information when the stair turns)
+  const fw = footprint.maxX - footprint.minX;
+  const fh = footprint.maxY - footprint.minY;
+  if (hasTurns) {
+    const off = A.gap * 2.6;
+    P.dim({ x: footprint.minX, y: footprint.minY }, { x: footprint.maxX, y: footprint.minY }, { x: 0, y: -1 }, off, fmtLen(fw, units), "footprint");
+    P.dim({ x: footprint.maxX, y: footprint.minY }, { x: footprint.maxX, y: footprint.maxY }, { x: 1, y: 0 }, off, fmtLen(fh, units), "footprint");
+  } else if (flights.length > 1) {
+    // A straight stair: the total under the chain of flights and landings
+    P.dim({ x: 0, y: -w / 2 }, { x: stair.run, y: -w / 2 }, { x: 0, y: -1 }, A.gap * 2.2, fmtLen(stair.run, units), "run");
+  }
+
+  // ---------------- SECTION (unfolded along the walking line) ----------------
+  const section = [];
+  const S = makeKit(section, A);
+  const lead = 100;
+  const tail = 100;
+  const depth = 20;
+  const prof = [
+    { x: -lead, y: 0 },
+    { x: 0, y: 0 },
+  ];
+  let x = 0;
+  let y = 0;
+  const flightSpans = [];
+  const landingSpans = [];
+  flights.forEach((r, f) => {
+    const x0 = x;
+    const y0 = y;
+    for (let i = 1; i <= r; i++) {
+      y += riser;
+      prof.push({ x, y });
+      if (i < r) {
+        x += tread;
+        prof.push({ x, y });
+      }
+    }
+    flightSpans.push({ x0, x1: x, y0, y1: y, r, id: `f${f}` });
+    if (f < flights.length - 1) {
+      landingSpans.push({ x0: x, x1: x + landingLength, y, id: `l${f}` });
+      x += landingLength;
+      prof.push({ x, y });
+    }
+  });
+  const endX = x;
+  prof.push({ x: endX + tail, y });
+  S.poly(LAYERS.SECTION, [...prof, { x: endX + tail, y: -depth }, { x: -lead, y: -depth }], true);
+
+  // Chain under: each flight and landing, then the total
+  const chainY = -depth;
+  const pieceDims = [...flightSpans.map((s) => ({ ...s, kind: "f" })), ...landingSpans.map((s) => ({ ...s, kind: "l" }))].sort((a, b) => a.x0 - b.x0);
+  for (const s of pieceDims) {
+    if (s.x1 - s.x0 > EPS) S.dim({ x: s.x0, y: chainY }, { x: s.x1, y: chainY }, { x: 0, y: -1 }, A.gap, fmtLen(s.x1 - s.x0, units), s.id);
+  }
+  if (pieceDims.length > 1) S.dim({ x: 0, y: chainY }, { x: endX, y: chainY }, { x: 0, y: -1 }, A.gap * 2.2, fmtLen(endX, units), "run");
+
+  // Heights on the right: each flight's rise, then the total
+  const vx = endX + tail;
+  flightSpans.forEach((s) => S.dim({ x: vx, y: s.y0 }, { x: vx, y: s.y1 }, { x: 1, y: 0 }, A.gap, fmtLen(s.y1 - s.y0, units), s.id));
+  if (flightSpans.length > 1) S.dim({ x: vx, y: 0 }, { x: vx, y: topLevel }, { x: 1, y: 0 }, A.gap * 2.2, fmtLen(topLevel, units), "rise");
+
+  // Levels and flight notes
+  S.level({ x: -lead * 0.55, y: 0 }, baseLevel, { tag: "bottom" });
+  landingSpans.forEach((s) => S.level({ x: (s.x0 + s.x1) / 2, y: s.y }, baseLevel + s.y, { tag: s.id }));
+  S.level({ x: endX + tail * 0.45, y: topLevel }, baseLevel + topLevel, { tag: "top" });
+  flightSpans.forEach((s) => {
+    const midX = (s.x0 + s.x1) / 2;
+    const midY = (s.y0 + s.y1) / 2;
+    // above the pitch line of the flight, clear of the nosings
+    S.text(LAYERS.TEXT, { x: midX - A.text * 1.2, y: midY + riser + A.text * 1.2 }, `${s.r}R ${fmtCm(riser)}/${fmtCm(tread)}`, A.text, {
+      align: "right",
+      valign: "baseline",
+      tag: s.id,
+    });
+  });
+
+  const planBounds = primitiveBounds(plan);
+  const sectionBounds = primitiveBounds(section);
+  return {
+    plan: { prims: plan, bounds: planBounds },
+    section: { prims: section, bounds: sectionBounds },
+    pieces,
+    overlaps,
+    footprint: { ...footprint, width: fw, height: fh },
+    levels: { flights: levels.map((l) => baseLevel + l), top: baseLevel + topLevel, base: baseLevel },
+    hasTurns,
+    landingPieces,
+  };
+}
+
+/** Rough extents of a primitive list, text included (estimated from its height and length). */
+export function primitiveBounds(prims) {
+  const xs = [];
+  const ys = [];
+  const addPt = (p) => {
+    xs.push(p.x);
+    ys.push(p.y);
+  };
+  for (const p of prims) {
+    if (p.t === "line") {
+      addPt(p.a);
+      addPt(p.b);
+    } else if (p.t === "poly" || p.t === "solid") p.pts.forEach(addPt);
+    else if (p.t === "circle") {
+      addPt({ x: p.c.x - p.r, y: p.c.y - p.r });
+      addPt({ x: p.c.x + p.r, y: p.c.y + p.r });
+    } else if (p.t === "text") {
+      const half = p.text.length * p.h * 0.32 + p.h;
+      addPt({ x: p.p.x - half, y: p.p.y - half });
+      addPt({ x: p.p.x + half, y: p.p.y + half });
+    }
+  }
+  if (xs.length === 0) return { minX: 0, maxX: 1, minY: 0, maxY: 1 };
+  return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
+}
+
+/** Mirror one turning landing at a time and return the first change that clears every overlap. */
+export function overlapFix(stair, opts) {
+  const turns = [...(opts.turns ?? [])];
+  for (let k = turns.length - 1; k >= 0; k--) {
+    if (!turns[k] || turns[k] === "straight") continue;
+    const tryTurns = [...turns];
+    tryTurns[k] = MIRROR[turns[k]];
+    if (findOverlaps(layoutPieces(stair, { ...opts, turns: tryTurns })).length === 0) return { landing: k, turn: tryTurns[k] };
+  }
+  return null;
+}
