@@ -53,8 +53,11 @@ const Label = ({ x, y, children, anchor = "middle", color = "#000", size = 11 })
   </text>
 );
 
-/** Side section of the whole stair, drawn to scale with a 1.75 m figure. */
-export default function StairsDiagram({ stair, landingLength, availableRun, highlight, baseLevel = 0, unfolded = false }) {
+/**
+ * Side section of the whole stair, drawn to scale with a 1.75 m figure. `flip` draws it climbing
+ * to the left. Landings can be tapped to select them.
+ */
+export default function StairsDiagram({ stair, landingLength, availableRun, highlight, baseLevel = 0, unfolded = false, flip = false, selected = null, onSelectLanding }) {
   const [ref, width] = useWidth();
   const { riser, tread, flights, rise, run } = stair;
 
@@ -68,7 +71,8 @@ export default function StairsDiagram({ stair, landingLength, availableRun, high
   const s = Math.min((width - pad.l - pad.r) / spanCm, (maxH - pad.t - pad.b) / tallCm);
   const height = tallCm * s + pad.t + pad.b;
   const offset = (width - pad.l - pad.r - spanCm * s) / 2; // centre short stairs
-  const X = (cm) => pad.l + offset + (lead + cm) * s;
+  const X0 = (cm) => pad.l + offset + (lead + cm) * s;
+  const X = flip ? (cm) => width - X0(cm) : X0;
   const Y = (cm) => pad.t + (tallCm - cm) * s;
 
   // Walk the profile, remembering where each flight and landing sits.
@@ -93,8 +97,9 @@ export default function StairsDiagram({ stair, landingLength, availableRun, high
     }
     flightSpans.push({ id: `f${f}`, from: x0, to: x, y0, y1: y, count, pts: own });
     if (f < flights.length - 1) {
-      landings.push({ id: `l${f}`, from: x, to: x + landingLength, y });
-      x += landingLength;
+      const len = stair.landingLengths?.[f] ?? landingLength;
+      landings.push({ id: `l${f}`, index: f, from: x, to: x + len, y });
+      x += len;
       pts.push([x, y]);
     }
   });
@@ -111,7 +116,8 @@ export default function StairsDiagram({ stair, landingLength, availableRun, high
   const over = availableRun != null && run > availableRun + 1e-6;
   const dimY = groundY + 14;
   const totalY = multi ? dimY + 30 : dimY;
-  const dimX = X(endX) + 16;
+  const out = flip ? -1 : 1; // the side the rise is dimensioned on
+  const dimX = X(endX) + 16 * out;
   const tick = 5;
 
   return (
@@ -127,10 +133,30 @@ export default function StairsDiagram({ stair, landingLength, availableRun, high
         <path d={d} fill="url(#stair-hatch)" stroke="#000" strokeWidth="3" strokeLinejoin="miter" shapeRendering="crispEdges" />
 
         {landings.map((l) =>
-          highlight === "landing" || highlight === l.id ? (
-            <line key={`hl-${l.id}`} x1={X(l.from)} y1={Y(l.y)} x2={X(l.to)} y2={Y(l.y)} stroke={HL} strokeWidth="6" />
+          highlight === "landing" || highlight === l.id || selected === l.index ? (
+            <line key={`hl-${l.id}`} x1={X(l.from)} y1={Y(l.y)} x2={X(l.to)} y2={Y(l.y)} stroke={selected === l.index ? "#000" : HL} strokeWidth={selected === l.index ? 8 : 6} />
           ) : null
         )}
+        {/* tap a landing to select it */}
+        {onSelectLanding &&
+          landings.map((l) => (
+            <rect
+              key={`hit-${l.id}`}
+              x={Math.min(X(l.from), X(l.to))}
+              y={Y(l.y) - 22}
+              width={Math.abs(X(l.to) - X(l.from))}
+              height={Math.max(30, groundY - Y(l.y) + 22)}
+              fill={selected === l.index ? "#bef264" : "transparent"}
+              fillOpacity={selected === l.index ? 0.35 : 0}
+              className="cursor-pointer"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectLanding(selected === l.index ? null : l.index);
+              }}
+            >
+              <title>{`Landing ${l.index + 1}`}</title>
+            </rect>
+          ))}
         {flightSpans.map((f) =>
           highlight === f.id ? (
             <polyline key={`hl-${f.id}`} points={f.pts.map(([px, py]) => `${X(px)},${Y(py)}`).join(" ")} fill="none" stroke={HL} strokeWidth="6" strokeLinejoin="miter" />
@@ -160,7 +186,7 @@ export default function StairsDiagram({ stair, landingLength, availableRun, high
         {availableRun != null && (
           <g>
             <line x1={X(availableRun)} y1={pad.t} x2={X(availableRun)} y2={groundY} stroke={over ? "#dc2626" : "#000"} strokeWidth="2" strokeDasharray="6 5" />
-            <Label x={X(availableRun) - 6} y={pad.t + 12} anchor="end" color={over ? "#dc2626" : "#000"} size={10}>
+            <Label x={X(availableRun) - 6 * out} y={pad.t + 12} anchor={flip ? "start" : "end"} color={over ? "#dc2626" : "#000"} size={10}>
               Limit {fmtM(availableRun)} m
             </Label>
           </g>
@@ -200,7 +226,7 @@ export default function StairsDiagram({ stair, landingLength, availableRun, high
           <line x1={dimX - tick} y1={Y(rise)} x2={dimX + tick} y2={Y(rise)} />
         </g>
         <text
-          transform={`translate(${dimX + 16} ${(Y(0) + Y(rise)) / 2}) rotate(-90)`}
+          transform={`translate(${dimX + 16 * out} ${(Y(0) + Y(rise)) / 2}) rotate(-90)`}
           textAnchor="middle"
           fontSize="11"
           fontWeight="900"
@@ -210,7 +236,7 @@ export default function StairsDiagram({ stair, landingLength, availableRun, high
         </text>
       </svg>
       {unfolded && (
-        <span className="absolute top-2 left-2 border-2 border-black bg-white px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-black" title="The turns are straightened out so every flight and landing reads in one line">
+        <span className={`pointer-events-none absolute top-2 ${flip ? "right-2" : "left-2"} border-2 border-black bg-white px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-black`} title="The turns are straightened out so every flight and landing reads in one line">
           Unfolded along the walking line
         </span>
       )}

@@ -57,7 +57,7 @@ export default function StairsRunBreakdown({ stair, pieces, levels, highlight, o
                     </span>
                   )}
                   <span className="whitespace-nowrap text-right font-bold text-lime-800">
-                    {flight ? fmtM(p.length) : p.turn === "straight" ? fmtM(p.depth) : p.turn.startsWith("u") ? `${fmtM(p.depth)}×${fmtM(width * 2)}` : `${fmtM(p.depth)}²`} m
+                    {flight ? fmtM(p.length) : p.turn === "straight" ? fmtM(p.depth) : p.turn.startsWith("u") ? `${fmtM(p.depth)}×${fmtM(width * 2)}` : `${fmtM(p.depth)}×${fmtM(width)}`} m
                   </span>
                   <span className="hidden sm:block whitespace-nowrap text-right text-xs font-bold">{flight ? `${fmtLevel(from)}→${fmtLevel(from + p.risers * riser)}` : fmtLevel(from)}</span>
                 </li>
