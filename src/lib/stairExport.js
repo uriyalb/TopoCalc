@@ -31,7 +31,7 @@ function layout(drawing, include) {
 
 export function exportDxf(drawing, { include = "both", units = "m", code }) {
   const blocks = layout(drawing, include).map((p) => ({
-    name: safeBlockName(`STAIR_${p.key}_${code}`),
+    name: safeBlockName(`${p.key}_${code}`), // R12 keeps block names to 31 characters
     prims: p.prims,
     insertAt: p.offset,
   }));
