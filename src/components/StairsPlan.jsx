@@ -6,16 +6,20 @@ const HL = "#c026d3"; // the glossary highlight
 const RED = "#dc2626";
 const DIR_ROT = [90, 0, -90, 180]; // screen rotation of an "up" arrow for headings E, N, W, S
 
-function useWidth() {
+/**
+ * The panel's size. Its height is set by CSS, never by the drawing, so a page that grows
+ * (and gains a scrollbar) can't feed back into the drawing's size.
+ */
+function useSize() {
   const ref = useRef(null);
-  const [width, setWidth] = useState(600);
+  const [size, setSize] = useState({ w: 600, h: 420 });
   useEffect(() => {
     if (!ref.current) return;
-    const ro = new ResizeObserver(([entry]) => setWidth(Math.max(240, entry.contentRect.width)));
+    const ro = new ResizeObserver(([entry]) => setSize({ w: Math.max(240, entry.contentRect.width), h: Math.max(200, entry.contentRect.height) }));
     ro.observe(ref.current);
     return () => ro.disconnect();
   }, []);
-  return [ref, width];
+  return [ref, size];
 }
 
 /** Turn icons drawn walking "up"; the toolbar rotates them to the stair's real direction. */
@@ -64,7 +68,7 @@ function Chip({ x, y, children, tone = "white", anchor = "middle" }) {
  * clicking it swings the rest of the stair into place.
  */
 export default function StairsPlan({ stair, pieces, crossings, levels, width, landingLength, turns, highlight, onHighlight, selected, onSelect, onTurn, minHeadroom }) {
-  const [ref, w] = useWidth();
+  const [ref, { w, h: height }] = useSize();
   const [preview, setPreview] = useState(null); // turn being hovered in the toolbar
 
   useEffect(() => setPreview(null), [selected]);
@@ -91,12 +95,11 @@ export default function StairsPlan({ stair, pieces, crossings, levels, width, la
   const pad = 34; // px
   const bw = b.maxX - b.minX + 2 * margin;
   const bh = b.maxY - b.minY + 2 * margin;
-  const maxH = Math.min(460, Math.max(260, w * 0.62));
-  const k = Math.min((w - 2 * pad) / bw, (maxH - 2 * pad) / bh);
-  const height = bh * k + 2 * pad;
+  const k = Math.min((w - 2 * pad) / bw, (height - 2 * pad) / bh);
   const ox = (w - bw * k) / 2;
+  const oy = (height - bh * k) / 2;
   const X = (x) => ox + (x - b.minX + margin) * k;
-  const Y = (y) => pad + (b.maxY + margin - y) * k;
+  const Y = (y) => oy + (b.maxY + margin - y) * k;
   const path = (pts) => `M ${pts.map((p) => `${X(p.x).toFixed(1)} ${Y(p.y).toFixed(1)}`).join(" L ")} Z`;
 
   // Which pieces sit on top of another (a bridge), and which crossings are too low
@@ -128,7 +131,7 @@ export default function StairsPlan({ stair, pieces, crossings, levels, width, la
 
   // 1 m grid, aligned to the stair's start
   const grid = [];
-  for (let gx = Math.ceil((b.minX - margin) / 100) * 100; gx <= b.maxX + margin; gx += 100) grid.push(<line key={`gx${gx}`} x1={X(gx)} x2={X(gx)} y1={pad} y2={height - pad} />);
+  for (let gx = Math.ceil((b.minX - margin) / 100) * 100; gx <= b.maxX + margin; gx += 100) grid.push(<line key={`gx${gx}`} x1={X(gx)} x2={X(gx)} y1={0} y2={height} />);
   for (let gy = Math.ceil((b.minY - margin) / 100) * 100; gy <= b.maxY + margin; gy += 100) grid.push(<line key={`gy${gy}`} y1={Y(gy)} y2={Y(gy)} x1={0} x2={w} />);
 
   const sel = selected != null ? pieces.find((p) => p.id === `l${selected}`) : null;
@@ -184,7 +187,8 @@ export default function StairsPlan({ stair, pieces, crossings, levels, width, la
   };
 
   return (
-    <div ref={ref} className="relative w-full min-w-0 bg-lime-50 border-4 border-black shadow-[4px_4px_0px_#000] overflow-hidden" onClick={() => selected != null && onSelect(null)}>
+    <div className="relative w-full min-w-0 bg-lime-50 border-4 border-black shadow-[4px_4px_0px_#000] overflow-hidden" onClick={() => selected != null && onSelect(null)}>
+      <div ref={ref} className="h-[340px] sm:h-[440px] w-full">
       <svg width={w} height={height} className="block max-w-full" role="img" aria-label="The stair from above">
         <defs>
           <pattern id="plan-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
@@ -296,6 +300,7 @@ export default function StairsPlan({ stair, pieces, crossings, levels, width, la
           );
         })()}
       </svg>
+      </div>
 
       {/* Turn toolbar beside the selected landing */}
       {/* centred by a plain wrapper: framer-motion owns the inner element's transform */}
