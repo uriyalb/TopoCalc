@@ -64,7 +64,7 @@ export default function StairsDiagram({ stair, landingLength, availableRun, high
   const tallCm = Math.max(rise + PERSON_CM, PERSON_CM) + 25;
   const multi = flights.length > 1;
   const pad = { l: 8, r: 54, t: unfolded ? 30 : 10, b: multi ? 84 : 58 };
-  const maxH = Math.min(440, Math.max(260, width * 0.8));
+  const maxH = Math.min(380, Math.max(240, width * 0.55)); // leaves room for the step close-up below
   const s = Math.min((width - pad.l - pad.r) / spanCm, (maxH - pad.t - pad.b) / tallCm);
   const height = tallCm * s + pad.t + pad.b;
   const offset = (width - pad.l - pad.r - spanCm * s) / 2; // centre short stairs
@@ -137,13 +137,7 @@ export default function StairsDiagram({ stair, landingLength, availableRun, high
           ) : null
         )}
 
-        {/* Riser count over each flight, level on each landing */}
-        {multi &&
-          flightSpans.map((f) => (
-            <Label key={`n-${f.id}`} x={X((f.from + f.to) / 2)} y={Y(f.y1) - 8} size={10} color={highlight === f.id ? HL : "#000"}>
-              {f.count}R
-            </Label>
-          ))}
+        {/* Level on each landing */}
         {landings.map((l) => {
           const lx = X((l.from + l.to) / 2);
           const ly = Y(l.y);
@@ -235,7 +229,7 @@ export function StepDetail({ riser, tread, highlight }) {
   const d = `M ${X(-14)} ${Y(-5)} L ${X(-14)} ${Y(0)} L ${X(0)} ${Y(0)} L ${X(0)} ${Y(riser)} L ${X(tread)} ${Y(riser)} L ${X(tread)} ${Y(riser * 2)} L ${X(tread * 2)} ${Y(riser * 2)} L ${X(tread * 2)} ${Y(-5)} Z`;
   const shoe = 28;
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-auto max-h-56" role="img" aria-label="Close-up of one step with a shoe for scale">
+    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-auto max-h-40" role="img" aria-label="Close-up of one step with a shoe for scale">
       <path d={d} fill="#84cc16" stroke="#000" strokeWidth="3" shapeRendering="crispEdges" />
       {/* shoe */}
       <g fill="#000" shapeRendering="crispEdges">

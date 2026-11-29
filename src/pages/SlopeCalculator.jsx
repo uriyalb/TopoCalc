@@ -23,7 +23,7 @@ const CutFill = lazy(() => import("@/features/cutfill/CutFill"));
 const TOOLS = [
   { id: "slope", label: "Slope", name: "Slope Calculator", icon: Calculator },
   { id: "elevation", label: "Elevation", name: "Elevation Calculator", icon: MapPin },
-  { id: "stairs", label: "Stairs", name: "Stairs Calculator", icon: MoveUp },
+  { id: "stairs", label: "Stairs", name: "Stairs Calculator", icon: MoveUp, wide: true }, // drawings beside the inputs
   { id: "sections", label: "Sections", name: "Path Sections", icon: Route, workspace: PathSections, beta: true },
   { id: "cut-fill", label: "Cut & Fill", name: "Cut & Fill", icon: Shovel, workspace: CutFill, beta: true },
 ];
@@ -65,7 +65,7 @@ export default function SlopeCalculator() {
     const fallback = setTimeout(() => setLeaving(false), 450);
     return () => clearTimeout(fallback);
   }, [activeFolder]);
-  const wide = isWorkspace(activeFolder) && !leaving;
+  const wide = (isWorkspace(activeFolder) || activeTool.wide) && !leaving;
   
   // State for the slope calculator tabs
   const [slopeHeightToDistance, setSlopeHeightToDistance] = useState({
