@@ -14,7 +14,9 @@ const LAYER_COLORS = {
   "STAIR-TEXT": 7,
   "STAIR-DIM": 3,
   "STAIR-SECTION": 7,
+  "STAIR-HIDDEN": 8,
 };
+const LAYER_LTYPES = { "STAIR-HIDDEN": "DASHED" };
 
 const HALIGN = { left: 0, center: 1, right: 2 };
 const VALIGN = { baseline: 0, bottom: 1, middle: 2, top: 3 };
@@ -37,7 +39,7 @@ const asciiText = (t) =>
  * @param blocks  [{ name, prims, insertAt: {x,y} }] — prims in cm, insertAt in cm
  * @param units   'm' | 'cm' | 'mm'
  */
-export function toDxf(blocks, { units = "m" } = {}) {
+export function toDxf(blocks, { units = "m", scale = 50 } = {}) {
   const f = UNIT_FACTOR[units] ?? 0.01;
   const out = [];
   // Group codes 60-99 and 170-179 hold integers; 10-59 and 140-149 hold reals.
@@ -124,7 +126,7 @@ export function toDxf(blocks, { units = "m" } = {}) {
     g(77, 0);
     g(78, 0);
   });
-  table("LTYPE", 1, () => {
+  table("LTYPE", 2, () => {
     g(0, "LTYPE");
     handle();
     g(2, "CONTINUOUS");
@@ -133,6 +135,19 @@ export function toDxf(blocks, { units = "m" } = {}) {
     g(72, 65);
     g(73, 0);
     g(40, 0);
+    // hidden lines: 2.5 mm dashes and 1.25 mm gaps on paper at the drawing's scale
+    const dash = 0.25 * scale * f;
+    const gap = 0.125 * scale * f;
+    g(0, "LTYPE");
+    handle();
+    g(2, "DASHED");
+    g(70, 0);
+    g(3, "Dashed __ __ __");
+    g(72, 65);
+    g(73, 2);
+    g(40, dash + gap);
+    g(49, dash);
+    g(49, -gap);
   });
   table("LAYER", layers.length + 1, () => {
     for (const name of ["0", ...layers]) {
@@ -141,7 +156,7 @@ export function toDxf(blocks, { units = "m" } = {}) {
       g(2, name);
       g(70, 0);
       g(62, LAYER_COLORS[name] ?? 7);
-      g(6, "CONTINUOUS");
+      g(6, LAYER_LTYPES[name] ?? "CONTINUOUS");
     }
   });
   table("STYLE", 1, () => {

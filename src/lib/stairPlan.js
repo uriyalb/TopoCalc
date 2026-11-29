@@ -28,6 +28,7 @@ export const LAYERS = {
   TEXT: "STAIR-TEXT",
   DIM: "STAIR-DIM",
   SECTION: "STAIR-SECTION",
+  HIDDEN: "STAIR-HIDDEN", // what a higher part of the stair hides, drawn dashed
 };
 
 const EPS = 1e-6;
@@ -216,6 +217,109 @@ function sideIsFree(piece, sgn, pieces, w, probe) {
   return pieces.every((o) => o === piece || overlapArea(o.box, box) <= 1);
 }
 
+/** The parts of segment a→b inside and outside an axis-aligned box. */
+function splitByBox(a, b, box) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  let t0 = 0;
+  let t1 = 1;
+  const clip = (pp, q) => {
+    if (Math.abs(pp) < 1e-12) return q >= -EPS;
+    const r = q / pp;
+    if (pp < 0) {
+      if (r > t1) return false;
+      if (r > t0) t0 = r;
+    } else {
+      if (r < t0) return false;
+      if (r < t1) t1 = r;
+    }
+    return true;
+  };
+  const m = 0.5; // half a centimetre: edges shared with the box stay visible
+  const inside =
+    clip(-dx, a.x - (box.minX + m)) && clip(dx, box.maxX - m - a.x) && clip(-dy, a.y - (box.minY + m)) && clip(dy, box.maxY - m - a.y) && t1 - t0 > 1e-6;
+  const P = (t) => ({ x: a.x + dx * t, y: a.y + dy * t });
+  if (!inside) return [{ a, b, hidden: false }];
+  const out = [];
+  if (t0 > 1e-6) out.push({ a, b: P(t0), hidden: false });
+  out.push({ a: P(t0), b: P(t1), hidden: true });
+  if (t1 < 1 - 1e-6) out.push({ a: P(t1), b, hidden: false });
+  return out;
+}
+
+const insideBox = (p, box) => p.x > box.minX + EPS && p.x < box.maxX - EPS && p.y > box.minY + EPS && p.y < box.maxY - EPS;
+
+/** Rough box of a text primitive (rotations here are multiples of 90°). */
+function textBox(p) {
+  const len = p.text.length * p.h * 0.62;
+  const vertical = Math.abs(Math.abs(p.rot ?? 0) - 90) < 1;
+  const along = p.align === "left" ? [0, len] : p.align === "right" ? [-len, 0] : [-len / 2, len / 2];
+  const flip = (p.rot ?? 0) < 0 || Math.abs((p.rot ?? 0) - 180) < 1;
+  const a = flip ? [-along[1], -along[0]] : along;
+  const across = p.valign === "baseline" ? [0, p.h] : p.valign === "top" ? [-p.h, 0] : [-p.h / 2, p.h / 2];
+  return vertical
+    ? { minX: p.p.x - across[1], maxX: p.p.x - across[0], minY: p.p.y + a[0], maxY: p.p.y + a[1] }
+    : { minX: p.p.x + a[0], maxX: p.p.x + a[1], minY: p.p.y + across[0], maxY: p.p.y + across[1] };
+}
+
+/** Drop flight notes and TS/BS labels that would print over one already kept; later ones win. */
+function decollide(prims) {
+  const movable = (p) => p.t === "text" && ((p.layer === LAYERS.TEXT && p.tag !== "crossing") || /^(TS|BS) /.test(p.text));
+  const kept = [];
+  const drop = new Set();
+  for (let i = prims.length - 1; i >= 0; i--) {
+    const p = prims[i];
+    if (!movable(p)) continue;
+    const b = textBox(p);
+    if (kept.some((k) => overlapArea(k, b) > 0)) drop.add(p);
+    else kept.push(b);
+  }
+  if (drop.size) prims.splice(0, prims.length, ...prims.filter((p) => !drop.has(p)));
+}
+
+/**
+ * Seen from above, a lower piece is hidden where a higher one passes over it: its lines there move
+ * to the HIDDEN layer, its text and marks there are left out. The walking line follows suit.
+ */
+function hideUnder(prims, crossings, walk, walkOwner) {
+  const under = {}; // lower piece id -> regions it is hidden in
+  for (const c of crossings) (under[c.lower.id] ??= []).push(c.region);
+  const segments = (p) => {
+    if (p.t === "line") return [{ a: p.a, b: p.b }];
+    const pts = p.closed ? [...p.pts, p.pts[0]] : p.pts;
+    return pts.slice(1).map((b, i) => ({ a: pts[i], b }));
+  };
+  const out = [];
+  for (const p of prims) {
+    const boxes = p.tag === "walk" ? null : under[p.tag];
+    if (p.tag === "walk") {
+      // the walking line, segment by segment, each against the regions over its own piece
+      walk.slice(1).forEach((b, i) => {
+        let parts = [{ a: walk[i], b, hidden: false }];
+        for (const box of under[walkOwner[i + 1]] ?? []) parts = parts.flatMap((s) => (s.hidden ? [s] : splitByBox(s.a, s.b, box)));
+        parts.forEach((s) => out.push({ t: "line", layer: s.hidden ? LAYERS.HIDDEN : p.layer, a: s.a, b: s.b, tag: p.tag }));
+      });
+      continue;
+    }
+    if (!boxes) {
+      out.push(p);
+      continue;
+    }
+    if (p.t === "line" || p.t === "poly") {
+      // a level mark's leader goes with its mark
+      if (p.layer === LAYERS.LEVELS && boxes.some((bx) => insideBox(p.a ?? p.pts[0], bx))) continue;
+      let parts = segments(p).map((s) => ({ ...s, hidden: false }));
+      for (const box of boxes) parts = parts.flatMap((s) => (s.hidden ? [s] : splitByBox(s.a, s.b, box)));
+      if (parts.every((s) => !s.hidden)) out.push(p);
+      else parts.forEach((s) => out.push({ t: "line", layer: s.hidden ? LAYERS.HIDDEN : p.layer, a: s.a, b: s.b, tag: p.tag }));
+    } else {
+      const at0 = p.t === "text" ? p.p : p.t === "circle" ? p.c : p.pts[0];
+      if (!boxes.some((bx) => insideBox(at0, bx))) out.push(p);
+    }
+  }
+  prims.splice(0, prims.length, ...out);
+}
+
 /**
  * Plan and unfolded section of a stair.
  * @param stair     result of buildStair()
@@ -247,6 +351,7 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], sta
   const probe = A.gap * 2;
   let stepNo = 0;
   const walk = [{ x: 0, y: 0 }];
+  const walkOwner = [null]; // the piece each walking-line segment (ending at walk[i]) runs over
   const flightPieces = pieces.filter((p) => p.kind === "flight");
   const landingPieces = pieces.filter((p) => p.kind === "landing");
 
@@ -261,6 +366,7 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], sta
         P.text(LAYERS.NUMBERS, at(c, h, k * tread + tread / 2, w / 4), `${stepNo}`, A.small, { rot: ang, tag: id });
       }
       walk.push(at(c, h, L, 0));
+      walkOwner.push(id);
 
       // Dimension on a free side (right first), the note on the other free side or beyond the dimension.
       // A flight boxed in on both sides (the middle of a switchback) gets its note inside and no
@@ -268,6 +374,9 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], sta
       const right = sideIsFree(p, -1, pieces, w, probe);
       const left = sideIsFree(p, 1, pieces, w, probe);
       const note = `${risers}R ${fmtCm(riser)}/${fmtCm(tread)}`;
+      // TS / BS: top and bottom of step, at the head and the foot of the flight, in a row of their own
+      let tsbsSide = 1;
+      let tsbsOff = 0;
       if (right || left) {
         const dimSide = right ? -1 : 1;
         const n = vec((h + 1) % 4);
@@ -276,13 +385,30 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], sta
         const noteSide = right && left ? 1 : dimSide;
         const noteOff = right && left ? w / 2 + A.text : w / 2 + A.gap + A.text * 1.6;
         P.text(LAYERS.TEXT, at(c, h, L / 2, noteSide * noteOff), note, A.text, { rot: ang, tag: id });
+        tsbsSide = noteSide;
+        tsbsOff = noteOff + A.text * 1.4;
       } else {
         P.text(LAYERS.TEXT, at(c, h, L / 2, -w / 4), note, A.small, { rot: ang, tag: id });
+      }
+      // (a flight boxed in on both sides leaves its levels to the landings around it)
+      if (right || left) {
+        const forward = Math.abs(ang - (Math.atan2(vec(h).y, vec(h).x) * 180) / Math.PI) < 1; // text reads the way you walk
+        const foot = levels[p.index];
+        // at the stair's own foot and head the labels point away from it; beside a landing, along the flight
+        const first = p.index === 0;
+        const last = p.index === flights.length - 1;
+        P.text(LAYERS.LEVELS, at(c, h, 0, tsbsSide * tsbsOff), `BS ${fmtLevel(baseLevel + foot)}`, A.small, { rot: ang, align: forward === first ? "right" : "left", tag: id });
+        P.text(LAYERS.LEVELS, at(c, h, L, tsbsSide * tsbsOff), `TS ${fmtLevel(baseLevel + foot + risers * riser)}`, A.small, {
+          rot: ang,
+          align: forward === last ? "left" : "right",
+          tag: id,
+        });
       }
     } else {
       const { c, h, depth: a, turn, id } = p;
       P.poly(LAYERS.OUTLINE, p.pts, true, id);
       walk.push(...p.walk);
+      p.walk.forEach(() => walkOwner.push(id));
       // Level mark inside the landing, clear of the walking line. Its text runs to the right,
       // so it starts at the landing's left edge.
       const lv = levels[p.index + 1];
@@ -304,7 +430,7 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], sta
   }
 
   // Walking line: dot at the bottom, arrow at the top, UP beside the start
-  P.poly(LAYERS.WALKLINE, walk, false);
+  P.poly(LAYERS.WALKLINE, walk, false, "walk");
   plan.push({ t: "circle", layer: LAYERS.WALKLINE, c: walk[0], r: A.dot });
   const last = flightPieces[flightPieces.length - 1];
   const end = walk[walk.length - 1];
@@ -335,6 +461,64 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], sta
     // A straight stair: the total under the chain of flights and landings
     P.dim(at(origin, h0, 0, -w / 2), at(origin, h0, stair.run, -w / 2), vec((h0 + 3) % 4), A.gap * 2.2, fmtLen(stair.run, units), "run");
   }
+
+  // A stair that passes over itself is seen from above: the part of a lower piece under a higher
+  // one is hidden, drawn dashed on its own layer, and its text left out. The clear height and
+  // both levels are noted beside the crossing.
+  const crossings = findCrossings(pieces, stair, {});
+  if (crossings.length > 0) {
+    // A piece mostly covered by a higher one gives up its notes and dimensions: they would sit on
+    // the higher piece's, and the note at the crossing says what matters about it.
+    const area = (b) => Math.max(1e-6, (b.maxX - b.minX) * (b.maxY - b.minY));
+    const covered = new Set(crossings.filter((x) => area(x.region) / area(x.lower.box) >= 0.5).map((x) => x.lower.id));
+    const annotation = (p) => p.layer === LAYERS.DIM || (p.t === "text" && (p.layer === LAYERS.TEXT || /^(TS|BS) /.test(p.text)));
+    plan.splice(0, plan.length, ...plan.filter((p) => !(covered.has(p.tag) && annotation(p))));
+    hideUnder(plan, crossings, walk, walkOwner);
+
+    // Notes at each crossing, outside the stair on its nearer free side (top or left), by a leader
+    const fp = boundsOf(pieces.map((p) => p.box));
+    const reach = A.gap * 1.2 + A.text * 5.5; // beyond the flights' dimensions, notes and TS/BS
+    const notes = crossings.map((x) => {
+      const r = x.region;
+      const c = { x: (r.minX + r.maxX) / 2, y: (r.minY + r.maxY) / 2 };
+      return { x, c, side: fp.maxY - c.y <= c.x - fp.minX ? "top" : "left" };
+    });
+    const labelW = A.text * 6.5;
+    const labelH = A.text * 2.6;
+    for (const side of ["top", "left"]) {
+      const mine = notes.filter((n) => n.side === side).sort((a, b) => (side === "top" ? a.c.x - b.c.x : b.c.y - a.c.y));
+      let next = -Infinity;
+      for (const n of mine) {
+        const { x, c } = n;
+        let label;
+        let path;
+        if (side === "top") {
+          const lx = Math.max(c.x, next);
+          next = lx + labelW;
+          label = { x: lx, y: fp.maxY + reach };
+          path = [c, { x: c.x, y: label.y - A.text * 0.6 }, { x: lx, y: label.y - A.text * 0.6 }];
+        } else {
+          const ly = next === -Infinity ? c.y : Math.min(c.y, next);
+          next = ly - labelH;
+          label = { x: fp.minX - reach, y: ly };
+          path = [c, { x: fp.minX - reach + A.text * 0.6, y: c.y }, { x: fp.minX - reach + A.text * 0.6, y: ly }];
+        }
+        const align = side === "top" ? "left" : "right";
+        const tx = side === "top" ? label.x : label.x;
+        P.poly(LAYERS.TEXT, path, false, "crossing");
+        plan.push({ t: "circle", layer: LAYERS.TEXT, c, r: A.dot * 0.6, tag: "crossing" });
+        P.text(LAYERS.TEXT, { x: tx, y: label.y }, `CLR ${fmt2(x.clearance / 100)}`, A.text, { align, valign: "baseline", tag: "crossing" });
+        P.text(LAYERS.TEXT, { x: tx, y: label.y - A.small * 0.5 }, `${fmtLevel(baseLevel + x.upperLevel)} OVER ${fmtLevel(baseLevel + x.lowerLevel)}`, A.small, {
+          align,
+          valign: "top",
+          tag: "crossing",
+        });
+      }
+    }
+  }
+
+  // Notes and TS/BS never print on top of each other: the later (higher) piece's stay
+  decollide(plan);
 
   // ---------------- SECTION (unfolded along the walking line) ----------------
   const section = [];
@@ -530,8 +714,10 @@ export function findCrossings(pieces, stair, { minHeadroom = DEFAULT_HEADROOM } 
       minY: Math.max(lower.box.minY, upper.box.minY),
       maxY: Math.min(lower.box.maxY, upper.box.maxY),
     };
-    const clearance = surfaceRange(upper, region, stair, starts).min - STRUCTURE - surfaceRange(lower, region, stair, starts).max;
-    out.push({ lower, upper, region, clearance, ok: clearance >= minHeadroom - EPS });
+    const upperLevel = surfaceRange(upper, region, stair, starts).min;
+    const lowerLevel = surfaceRange(lower, region, stair, starts).max;
+    const clearance = upperLevel - STRUCTURE - lowerLevel;
+    out.push({ lower, upper, region, clearance, upperLevel, lowerLevel, ok: clearance >= minHeadroom - EPS });
   }
   return out;
 }

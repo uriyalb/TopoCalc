@@ -29,13 +29,13 @@ function layout(drawing, include) {
   return parts;
 }
 
-export function exportDxf(drawing, { include = "both", units = "m", code }) {
+export function exportDxf(drawing, { include = "both", units = "m", code, scale = 50 }) {
   const blocks = layout(drawing, include).map((p) => ({
     name: safeBlockName(`${p.key}_${code}`), // R12 keeps block names to 31 characters
     prims: p.prims,
     insertAt: p.offset,
   }));
-  return toDxf(blocks, { units });
+  return toDxf(blocks, { units, scale });
 }
 
 export function exportSvg(drawing, { include = "both", scale = 50 }) {
