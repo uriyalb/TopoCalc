@@ -445,3 +445,72 @@ export function overlapFix(stair, opts) {
   }
   return null;
 }
+
+// ---- Stairs that pass over themselves ----
+
+export const DEFAULT_HEADROOM = 210; // cm of clear height needed under a flight that passes overhead
+export const STRUCTURE = 20; // cm assumed between a walking surface and the underside of its slab
+
+/** Level (cm above the bottom) at the start of each flight. */
+export const flightStartLevels = (stair) => {
+  const out = [];
+  let acc = 0;
+  for (const r of stair.flights) {
+    out.push(acc);
+    acc += r * stair.riser;
+  }
+  return out;
+};
+
+/** Lowest and highest walking surface of a piece over a plan region (cm above the bottom). */
+function surfaceRange(piece, box, stair, starts) {
+  if (piece.kind === "landing") {
+    const l = starts[piece.index + 1];
+    return { min: l, max: l };
+  }
+  const d = DIRS[piece.h];
+  const s = [
+    [box.minX, box.minY],
+    [box.maxX, box.minY],
+    [box.minX, box.maxY],
+    [box.maxX, box.maxY],
+  ].map(([x, y]) => Math.min(piece.length, Math.max(0, (x - piece.c.x) * d[0] + (y - piece.c.y) * d[1])));
+  const y0 = starts[piece.index];
+  // On tread k (between riser k and k+1) the surface is k+1 risers up; the last riser lands at the flight's end.
+  const at = (v) => y0 + stair.riser * Math.min(piece.risers, 1 + Math.floor(v / stair.tread + EPS));
+  // the far edge belongs to the tread before it, hence the small step back
+  return { min: at(Math.min(...s)), max: at(Math.max(0, Math.max(...s) - 1e-3)) };
+}
+
+/**
+ * Pieces that overlap in plan, with the clear height between them. Walking up, later pieces are
+ * higher, so the later one of a pair is the one overhead. `ok` when the clearance is enough.
+ */
+export function findCrossings(pieces, stair, { minHeadroom = DEFAULT_HEADROOM } = {}) {
+  const starts = flightStartLevels(stair);
+  const out = [];
+  for (const [lower, upper] of findOverlaps(pieces)) {
+    const region = {
+      minX: Math.max(lower.box.minX, upper.box.minX),
+      maxX: Math.min(lower.box.maxX, upper.box.maxX),
+      minY: Math.max(lower.box.minY, upper.box.minY),
+      maxY: Math.min(lower.box.maxY, upper.box.maxY),
+    };
+    const clearance = surfaceRange(upper, region, stair, starts).min - STRUCTURE - surfaceRange(lower, region, stair, starts).max;
+    out.push({ lower, upper, region, clearance, ok: clearance >= minHeadroom - EPS });
+  }
+  return out;
+}
+
+/** Mirror one turning landing at a time; the first change that leaves no crossing short of headroom. */
+export function crossingFix(stair, opts) {
+  const turns = [...(opts.turns ?? [])];
+  for (let k = turns.length - 1; k >= 0; k--) {
+    if (!turns[k] || turns[k] === "straight") continue;
+    const tryTurns = [...turns];
+    tryTurns[k] = MIRROR[turns[k]];
+    const crossings = findCrossings(layoutPieces(stair, { ...opts, turns: tryTurns }), stair, opts);
+    if (crossings.every((c) => c.ok)) return { landing: k, turn: tryTurns[k] };
+  }
+  return null;
+}
