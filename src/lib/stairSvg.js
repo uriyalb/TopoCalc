@@ -10,8 +10,10 @@ const WEIGHTS = {
   "STAIR-TEXT": 0.18,
   "STAIR-DIM": 0.13,
   "STAIR-SECTION": 0.35,
+  "STAIR-HIDDEN": 0.18,
 };
-const ORDER = ["STAIR-SECTION", "STAIR-OUTLINE", "STAIR-RISERS", "STAIR-WALKLINE", "STAIR-NUMBERS", "STAIR-LEVELS", "STAIR-TEXT", "STAIR-DIM"];
+const DASHES = { "STAIR-HIDDEN": "2.5 1.25" }; // mm on paper
+const ORDER = ["STAIR-SECTION", "STAIR-HIDDEN", "STAIR-OUTLINE", "STAIR-RISERS", "STAIR-WALKLINE", "STAIR-NUMBERS", "STAIR-LEVELS", "STAIR-TEXT", "STAIR-DIM"];
 
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const r3 = (v) => Math.round(v * 1000) / 1000;
@@ -76,7 +78,8 @@ export function toSvg(drawings, { scale = 50, margin = 10 } = {}) {
     .map((l) => {
       const sw = WEIGHTS[l] ?? 0.18;
       const colour = l === "STAIR-WALKLINE" ? "#c00" : "#000"; // red walking line, as in CAD
-      return `  <g id="${l}" fill="none" stroke="${colour}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round">\n    ${byLayer[l].join("\n    ")}\n  </g>`;
+      const dash = DASHES[l] ? ` stroke-dasharray="${DASHES[l]}"` : "";
+      return `  <g id="${l}" fill="none" stroke="${colour}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"${dash}>\n    ${byLayer[l].join("\n    ")}\n  </g>`;
     })
     .join("\n");
 
