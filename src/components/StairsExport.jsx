@@ -83,10 +83,11 @@ export default function StairsExport({ include, onInclude, scale, onScale, units
       <PopoverTrigger asChild>
         <button
           type="button"
-          className="flex h-9 items-center gap-1.5 border-4 border-black bg-lime-500 px-3 text-xs font-black uppercase text-black shadow-[3px_3px_0px_#000] hover:bg-lime-400 active:translate-x-[3px] active:translate-y-[3px] active:shadow-none data-[state=open]:bg-lime-900 data-[state=open]:text-lime-100"
+          aria-label="Export"
+          className="flex h-9 items-center gap-1 sm:gap-1.5 border-4 border-black bg-lime-500 px-2 sm:px-3 text-xs font-black uppercase text-black shadow-[3px_3px_0px_#000] hover:bg-lime-400 active:translate-x-[3px] active:translate-y-[3px] active:shadow-none data-[state=open]:bg-lime-900 data-[state=open]:text-lime-100"
         >
           <Download className="h-4 w-4" strokeWidth={3} />
-          Export
+          <span className="hidden sm:inline">Export</span>
           <ChevronDown className="h-4 w-4" strokeWidth={3} />
         </button>
       </PopoverTrigger>
