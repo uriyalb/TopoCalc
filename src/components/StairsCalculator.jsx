@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { lazy, Suspense, useMemo, useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
@@ -8,6 +8,8 @@ import StairsDiagram, { StepDetail } from "@/components/StairsDiagram";
 import StairsPlan from "@/components/StairsPlan";
 import StairsRunBreakdown from "@/components/StairsRunBreakdown";
 import StairsExport from "@/components/StairsExport";
+// three.js is big: the 3D view loads the first time its tab is opened
+const Stairs3D = lazy(() => import("@/components/Stairs3D"));
 import { buildStairDrawing, findCrossings, crossingFix, fmtLevel, DEFAULT_HEADROOM, TURN_LABELS } from "@/lib/stairPlan";
 import { exportDxf, exportSvg, exportFileName, stairCode } from "@/lib/stairExport";
 import { DEFAULT_RULES, generateOptions, bestOption, buildStair, treadRange, minRunFor, fmtCm, fmtM } from "@/lib/stairs";
@@ -517,13 +519,17 @@ export default function StairsCalculator() {
                 {[
                   { id: "section", label: "Section" },
                   { id: "plan", label: "Plan" },
+                  { id: "3d", label: "3D" },
                 ].map((t) => (
                   <button
                     key={t.id}
                     role="tab"
                     type="button"
                     aria-selected={tab === t.id}
-                    onClick={() => setTab(t.id)}
+                    onClick={() => {
+                      setTab(t.id);
+                      setSelectedLanding(null); // a selection only makes sense while the plan is in view
+                    }}
                     className={`relative flex h-9 items-center gap-1.5 border-r-4 last:border-r-0 border-black px-4 text-xs font-black uppercase ${tab === t.id ? "text-lime-100" : "text-black hover:bg-lime-100"}`}
                   >
                     {tab === t.id && <motion.span layoutId="stairs-tab" className="absolute inset-0 bg-lime-900" transition={{ type: "spring", stiffness: 500, damping: 34 }} />}
@@ -581,6 +587,18 @@ export default function StairsCalculator() {
                       )}
                     </div>
                   </div>
+                </motion.div>
+              ) : tab === "3d" ? (
+                <motion.div key="3d" initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={{ duration: 0.18 }} className="grid gap-3 [&>*]:min-w-0">
+                  <Suspense
+                    fallback={
+                      <div className="flex h-[360px] sm:h-[440px] items-center justify-center border-4 border-black bg-lime-50 shadow-[4px_4px_0px_#000]">
+                        <div className="h-8 w-8 animate-spin rounded-full border-4 border-lime-400 border-t-black" />
+                      </div>
+                    }
+                  >
+                    <Stairs3D stair={stair} pieces={drawing.pieces} crossings={crossings} width={widthCm} />
+                  </Suspense>
                 </motion.div>
               ) : (
                 <motion.div key="plan" initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -16 }} transition={{ duration: 0.18 }} className="grid gap-3 [&>*]:min-w-0">
