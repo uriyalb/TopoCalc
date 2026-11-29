@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
+import { AnimatePresence } from "framer-motion";
 import { fmtCm, fmtM } from "@/lib/stairs";
 import { fmtLevel } from "@/lib/stairPlan";
+import { LandingCard, placeCard, useMeasure } from "@/components/StairsLandingCard";
 
 const PERSON_CM = 175;
 const HL = "#c026d3"; // highlight colour for the term being explained
@@ -57,8 +59,13 @@ const Label = ({ x, y, children, anchor = "middle", color = "#000", size = 11 })
  * Side section of the whole stair, drawn to scale with a 1.75 m figure. `flip` draws it climbing
  * to the left. Landings can be tapped to select them.
  */
-export default function StairsDiagram({ stair, landingLength, availableRun, highlight, baseLevel = 0, unfolded = false, flip = false, selected = null, onSelectLanding }) {
+export default function StairsDiagram({ stair, landingLength, availableRun, highlight, baseLevel = 0, unfolded = false, flip = false, selected = null, onSelectLanding, landing }) {
   const [ref, width] = useWidth();
+  const [cardRef, cardSize] = useMeasure({ w: 240, h: 80 });
+  const side = useRef(null);
+  useEffect(() => {
+    side.current = null;
+  }, [selected]);
   const { riser, tread, flights, rise, run } = stair;
 
   const lead = 95; // lower ground before the first riser (cm)
@@ -120,8 +127,48 @@ export default function StairsDiagram({ stair, landingLength, availableRun, high
   const dimX = X(endX) + 16 * out;
   const tick = 5;
 
+  // The card of the selected landing: above it if it can, off the steps
+  const selL = landings.find((l) => l.index === selected);
+  let card = null;
+  if (selL && landing) {
+    const span = (a, b) => ({ x0: Math.min(X(a), X(b)), x1: Math.max(X(a), X(b)) });
+    const target = { ...span(selL.from, selL.to), y0: Y(selL.y) - 6, y1: Y(selL.y) + 6 };
+    const obstacles = [
+      ...flightSpans.map((f) => ({ ...span(f.from, f.to), y0: Y(f.y1) - 4, y1: groundY, weight: f.id === `f${selected}` || f.id === `f${selected + 1}` ? 4 : 1 })),
+      { ...span(-lead, 0), y0: Y(PERSON_CM), y1: Y(0), weight: 0.5 },
+      { ...span(run, run + tail), y0: Y(rise + PERSON_CM), y1: Y(rise), weight: 0.5 },
+    ];
+    // on a phone the section is too small to float a card in: it sits right under the drawing
+    card = width < 560 ? { x: null, y: null } : placeCard(target, obstacles, { w: width, h: height }, cardSize, side.current);
+    side.current = card.side;
+  }
+  const docked = card && card.x == null;
+
+  const cardEl = selL && card && landing && (
+    <LandingCard
+      key={`card-${selL.id}`}
+      ref={cardRef}
+      x={card.x}
+      y={card.y}
+      index={selL.index}
+      level={fmtLevel(baseLevel + selL.y)}
+      length={stair.landingLengths[selL.index]}
+      own={!stair.landingAuto[selL.index]}
+      onLength={(v) => landing.onLength(selL.index, v)}
+      onOwn={(v) => landing.onOwn(selL.index, v)}
+      minLength={landing.minLength(selL.index)}
+      filling={landing.filling}
+      onClose={() => onSelectLanding(null)}
+    />
+  );
+
   return (
-    <div ref={ref} className="relative w-full min-w-0 bg-lime-50 border-4 border-black shadow-[4px_4px_0px_#000] overflow-hidden">
+    <div className="grid min-w-0 gap-2">
+    <div
+      ref={ref}
+      className="relative w-full min-w-0 bg-lime-50 border-4 border-black shadow-[4px_4px_0px_#000] overflow-hidden"
+      onClick={() => selected != null && onSelectLanding?.(null)}
+    >
       <svg width={width} height={height} className="block max-w-full" role="img" aria-label={`Section of a stair with ${stair.steps} steps`}>
         <defs>
           <pattern id="stair-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
@@ -235,11 +282,14 @@ export default function StairsDiagram({ stair, landingLength, availableRun, high
           Rise {fmtM(rise)} m
         </text>
       </svg>
+      <AnimatePresence>{!docked && cardEl}</AnimatePresence>
       {unfolded && (
         <span className={`pointer-events-none absolute top-2 ${flip ? "right-2" : "left-2"} border-2 border-black bg-white px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-black`} title="The turns are straightened out so every flight and landing reads in one line">
           Unfolded along the walking line
         </span>
       )}
+    </div>
+    <AnimatePresence>{docked && cardEl}</AnimatePresence>
     </div>
   );
 }

@@ -3,15 +3,15 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import { motion, AnimatePresence } from "framer-motion";
-import { MoveUp, Minus, Plus, SlidersHorizontal, AlertTriangle, Check, HelpCircle, RotateCcw, Pencil, ArrowLeftRight, X } from "lucide-react";
+import { MoveUp, Minus, Plus, SlidersHorizontal, AlertTriangle, Check, HelpCircle, RotateCcw, ArrowLeftRight, UnfoldHorizontal } from "lucide-react";
 import StairsDiagram, { StepDetail } from "@/components/StairsDiagram";
-import StairsPlan, { TurnIcon, DIR_ROT } from "@/components/StairsPlan";
-import StairsRunStrip from "@/components/StairsRunStrip";
+import StairsPlan from "@/components/StairsPlan";
+import StairsRunBar from "@/components/StairsRunBar";
 import StairsRunBreakdown from "@/components/StairsRunBreakdown";
 import StairsExport from "@/components/StairsExport";
 // three.js is big: the 3D view loads the first time its tab is opened
 const Stairs3D = lazy(() => import("@/components/Stairs3D"));
-import { buildStairDrawing, findCrossings, crossingFix, fmtLevel, withLandings, DEFAULT_HEADROOM, TURNS, TURN_LABELS, MIRROR } from "@/lib/stairPlan";
+import { buildStairDrawing, findCrossings, crossingFix, withLandings, DEFAULT_HEADROOM, TURN_LABELS, MIRROR } from "@/lib/stairPlan";
 import { exportDxf, exportSvg, exportFileName, stairCode } from "@/lib/stairExport";
 import { DEFAULT_RULES, generateOptions, bestOption, buildStair, treadRange, minRunFor, fmtCm, fmtM } from "@/lib/stairs";
 
@@ -25,7 +25,7 @@ const ghostBtn =
 
 const GLOSSARY = {
   rise: "The height to climb, from the lower level to the upper one.",
-  run: "How long the stair may be, landings included. Leave empty for no limit. With Fill on, the landings stretch so the stair is exactly this long.",
+  run: "How long the stair may be, landings included. Leave empty for no limit. Fill (under the result) stretches the landings so the stair is exactly this long.",
   steps: "The number of risers. Leave empty to see every count that works.",
   riser: "The height of one step.",
   tread: "The depth of one step — where the foot lands.",
@@ -98,139 +98,6 @@ function Field({ label, unit, term, onHighlight, hint, fix, bad, ...props }) {
   );
 }
 
-/** − value + for a length kept in cm, shown in m. */
-function Stepper({ label, cm, onChange, step, min, onFocusChange, badge }) {
-  const [draft, setDraft] = useState(null);
-  const shown = draft ?? (cm / 100).toFixed(2);
-  const commit = (v) => {
-    const n = parseFloat(v);
-    if (Number.isFinite(n) && n * 100 >= min) onChange(Math.round(n * 100));
-    setDraft(null);
-  };
-  return (
-    <div className="flex items-center gap-2" onFocus={() => onFocusChange?.(true)} onBlur={() => onFocusChange?.(false)} onMouseEnter={() => onFocusChange?.(true)} onMouseLeave={() => onFocusChange?.(false)}>
-      <span className={`${labelClass} flex flex-col leading-none`}>
-        {label}
-        {badge && <span className="mt-0.5 self-start bg-lime-900 px-1 py-px text-[9px] font-black uppercase leading-3 text-lime-100">{badge}</span>}
-      </span>
-      <div className="flex items-stretch border-4 border-black bg-white shadow-[3px_3px_0px_#000]">
-        <button type="button" aria-label={`Less ${label.toLowerCase()}`} onClick={() => onChange(Math.max(min, cm - step))} className="w-8 border-r-4 border-black hover:bg-lime-200 active:bg-lime-300 flex items-center justify-center">
-          <Minus className="h-4 w-4" strokeWidth={3} />
-        </button>
-        <input
-          aria-label={label}
-          inputMode="decimal"
-          value={shown}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={(e) => commit(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-          className="w-14 bg-transparent text-center font-mono text-sm font-black outline-none focus:bg-lime-50"
-        />
-        <button type="button" aria-label={`More ${label.toLowerCase()}`} onClick={() => onChange(cm + step)} className="w-8 border-l-4 border-black hover:bg-lime-200 active:bg-lime-300 flex items-center justify-center">
-          <Plus className="h-4 w-4" strokeWidth={3} />
-        </button>
-      </div>
-    </div>
-  );
-}
-
-/** The level at the bottom of the stair, a small chip that turns into an input. */
-function LevelChip({ value, onChange }) {
-  const [editing, setEditing] = useState(false);
-  const v = Number.isFinite(parseFloat(value)) ? parseFloat(value) * 100 : 0;
-  return editing ? (
-    <label className="flex h-9 items-center gap-1 border-4 border-black bg-white px-2 shadow-[3px_3px_0px_#000]">
-      <span className="text-[11px] font-black uppercase text-lime-800">Bottom</span>
-      <input
-        autoFocus
-        inputMode="decimal"
-        defaultValue={value}
-        onBlur={(e) => {
-          onChange(e.target.value || "0");
-          setEditing(false);
-        }}
-        onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-        className="w-16 bg-transparent font-mono text-sm font-black outline-none"
-      />
-      <span className="text-xs font-black text-lime-700">m</span>
-    </label>
-  ) : (
-    <button
-      type="button"
-      onClick={() => setEditing(true)}
-      title="Level at the bottom of the stair"
-      className="flex h-9 items-center gap-1.5 border-4 border-black bg-white px-2 font-mono text-sm font-black shadow-[3px_3px_0px_#000] hover:bg-lime-100"
-    >
-      {fmtLevel(v)}
-      <Pencil className="h-3.5 w-3.5" strokeWidth={3} />
-    </button>
-  );
-}
-
-/**
- * What a selected landing can change, in a bar above the drawing (never over it): which way the
- * stair goes on from it (plan only) and how long it is.
- */
-function LandingBar({ index, heading, turn, onTurn, onPreview, preview, showTurns, length, auto, filling, onLength, onAuto, minLength, onClose, onHighlight }) {
-  return (
-    <motion.div
-      key={`bar-${index}`}
-      initial={{ opacity: 0, y: -6 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -6 }}
-      transition={{ duration: 0.15 }}
-      className="flex flex-wrap items-center gap-x-3 gap-y-2"
-      onClick={(e) => e.stopPropagation()}
-    >
-      <span className="flex h-9 items-center border-4 border-black bg-lime-900 px-2 text-xs font-black uppercase text-lime-100 shadow-[3px_3px_0px_#000]">Landing {index + 1}</span>
-      {showTurns && (
-        <div className="flex items-center gap-2">
-          <div role="radiogroup" aria-label={`Landing ${index + 1}: then`} className="flex border-4 border-black bg-white shadow-[3px_3px_0px_#000]">
-            {TURNS.map((t) => {
-              const on = turn === t;
-              return (
-                <button
-                  key={t}
-                  type="button"
-                  role="radio"
-                  aria-checked={on}
-                  aria-label={TURN_LABELS[t]}
-                  title={TURN_LABELS[t]}
-                  onMouseEnter={() => onPreview(t)}
-                  onMouseLeave={() => onPreview(null)}
-                  onFocus={() => onPreview(t)}
-                  onBlur={() => onPreview(null)}
-                  onClick={() => onTurn(t)}
-                  className={`relative flex h-8 w-8 items-center justify-center border-r-4 border-black last:border-r-0 transition-transform active:scale-90 ${on ? "text-lime-300" : "text-black hover:bg-lime-200"}`}
-                >
-                  {on && <motion.span layoutId="turn-on" className="absolute inset-0 bg-lime-900" transition={{ type: "spring", stiffness: 500, damping: 34 }} />}
-                  {/* arrows point the way you walk on screen */}
-                  <span style={{ transform: `rotate(${DIR_ROT[heading]}deg)` }} className="relative flex">
-                    <TurnIcon turn={t} className="h-[18px] w-[18px]" />
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          <span className="hidden w-24 text-[11px] font-black uppercase leading-tight text-lime-900 sm:block">{TURN_LABELS[preview ?? turn]}</span>
-        </div>
-      )}
-      <div className="flex items-center gap-2" onMouseEnter={() => onHighlight(`l${index}`)} onMouseLeave={() => onHighlight(null)}>
-        <Stepper label="Length" cm={length} onChange={onLength} step={10} min={minLength} badge={auto && filling ? "fill" : null} />
-        {!auto && (
-          <button type="button" onClick={onAuto} title="Back to the length all landings share" className="flex h-8 items-center gap-1 border-2 border-black bg-white px-2 text-[11px] font-black uppercase hover:bg-lime-100">
-            <RotateCcw className="h-3.5 w-3.5" strokeWidth={3} />
-            Auto
-          </button>
-        )}
-      </div>
-      <button type="button" onClick={onClose} aria-label="Done with this landing" className="ml-auto flex h-8 w-8 items-center justify-center border-2 border-black bg-white hover:bg-lime-100">
-        <X className="h-4 w-4" strokeWidth={3} />
-      </button>
-    </motion.div>
-  );
-}
-
 const ROUNDING = [
   { value: 1, label: "1 cm" },
   { value: 0.5, label: "0.5 cm" },
@@ -251,10 +118,17 @@ export default function StairsCalculator() {
   const [widthCm, setWidthCm] = useState(120);
   const [turns, setTurns] = useState([]); // per landing: straight | left | right | uleft | uright
   const [selectedLanding, setSelectedLanding] = useState(null);
-  const [preview, setPreview] = useState(null); // turn hovered in the landing bar
   const [landingOverrides, setLandingOverrides] = useState({}); // landing index -> its own length (cm)
   const [fill, setFill] = useState(false); // landings stretch to fill the run
   const [flip, setFlip] = useState(false); // climb right to left
+  // "Tap a landing" shows until a landing has been tapped once
+  const [hintSeen, setHintSeen] = useState(() => {
+    try {
+      return localStorage.getItem("stairs-landing-tapped") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [baseLevel, setBaseLevel] = useState("0");
   // Export
   const [include, setInclude] = useState("both");
@@ -313,15 +187,15 @@ export default function StairsCalculator() {
     });
   const selectLanding = (i) => {
     setSelectedLanding(i);
-    setPreview(null);
+    if (i != null && !hintSeen) {
+      setHintSeen(true);
+      try {
+        localStorage.setItem("stairs-landing-tapped", "1");
+      } catch {
+        /* private window: the hint just comes back next time */
+      }
+    }
   };
-  const setLandingLength = (i, cm) => setLandingOverrides((o) => ({ ...o, [i]: cm }));
-  const autoLanding = (i) =>
-    setLandingOverrides((o) => {
-      const next = { ...o };
-      delete next[i];
-      return next;
-    });
   // Climb the other way: the plan is mirrored, so every turn swaps sides
   const flipDirection = () => {
     setFlip((f) => !f);
@@ -458,34 +332,27 @@ export default function StairsCalculator() {
   const byRiser = heightCm == null; // slider walks risers when the height is open
   const hasLandings = stair && stair.landings > 0;
   const sel = stair && selectedLanding != null && selectedLanding < stair.landings ? selectedLanding : null;
-  const selPiece = sel != null ? drawing.pieces.find((p) => p.id === `l${sel}`) : null;
   const filling = fill && availableRunCm != null;
-  const firstAuto = stair ? stair.landingAuto.findIndex((a) => a) : -1;
-  const sharedLength = filling && firstAuto >= 0 ? stair.landingLengths[firstAuto] : rules.landingLength;
-  const setShared = (v) => {
-    setFill(false); // taking the length in hand stops the stretching
-    setRule("landingLength", v);
+  const canFill = availableRunCm != null && hasLandings;
+  // A landing's length, changed on the landing: for all of them, or for this one alone
+  const landingEdits = {
+    filling,
+    minLength: (i) => (stairTurns[i] !== "straight" ? widthCm : 60),
+    onLength: (i, cm) => {
+      if (stair.landingAuto[i]) {
+        setFill(false); // taking the shared length in hand stops the stretching
+        setRule("landingLength", cm);
+      } else setLandingOverrides((o) => ({ ...o, [i]: cm }));
+    },
+    onOwn: (i, own) =>
+      setLandingOverrides((o) => {
+        const next = { ...o };
+        if (own) next[i] = stair.landingLengths[i];
+        else delete next[i];
+        return next;
+      }),
+    onTurn: (i, t) => setTurn(i, t),
   };
-  const landingBar = (showTurns) =>
-    selPiece && (
-      <LandingBar
-        index={sel}
-        heading={selPiece.h}
-        turn={stairTurns[sel]}
-        onTurn={(t) => setTurn(sel, t)}
-        onPreview={setPreview}
-        preview={preview}
-        showTurns={showTurns}
-        length={stair.landingLengths[sel]}
-        auto={stair.landingAuto[sel]}
-        filling={filling}
-        onLength={(v) => setLandingLength(sel, v)}
-        onAuto={() => autoLanding(sel)}
-        minLength={stairTurns[sel] !== "straight" ? widthCm : 60}
-        onClose={() => selectLanding(null)}
-        onHighlight={setHighlight}
-      />
-    );
 
   return (
     <Card className="border-4 border-black shadow-[8px_8px_0px_#000] bg-lime-200 p-4 md:p-6">
@@ -578,28 +445,43 @@ export default function StairsCalculator() {
                     </div>
                   ))}
                 </div>
-                <div className="flex flex-wrap justify-center gap-x-4 gap-y-0.5 border-t-4 border-lime-700 px-2 py-1.5 font-mono text-xs font-bold text-lime-300">
-                  <span>↑ {fmtM(stair.rise)} m</span>
-                  <span>→ {fmtM(stair.run)} m</span>
-                  {stair.flights.length > 1 && <span>{stair.flights.join(" + ")} steps</span>}
+                <div className="border-t-4 border-lime-700 px-2.5 py-2">
+                  <div className="flex items-center gap-x-4 font-mono text-xs font-bold text-lime-300">
+                    <span title="Rise">↑ {fmtM(stair.rise)} m</span>
+                    <span title="Run">
+                      → {fmtM(stair.run)}
+                      {availableRunCm != null && <span className="text-lime-500"> / {fmtM(availableRunCm)}</span>} m
+                    </span>
+                    {canFill && (
+                      <button
+                        type="button"
+                        aria-pressed={filling}
+                        onClick={() => setFill((f) => !f)}
+                        title="Stretch the landings to fill the whole run"
+                        className="ml-auto flex h-6 items-center gap-1 border-2 border-lime-300 px-1.5 font-sans text-[11px] font-black uppercase text-lime-300 transition-transform hover:bg-lime-800 active:scale-95 aria-pressed:bg-lime-300 aria-pressed:text-lime-950"
+                      >
+                        <motion.span animate={{ scaleX: filling ? 1.3 : 1 }} transition={{ type: "spring", stiffness: 300, damping: 18 }} className="flex">
+                          <UnfoldHorizontal className="h-3.5 w-3.5" strokeWidth={3} />
+                        </motion.span>
+                        Fill
+                      </button>
+                    )}
+                  </div>
+                  {(stair.flights.length > 1 || availableRunCm != null) && (
+                    <StairsRunBar
+                      stair={stair}
+                      availableRun={availableRunCm}
+                      highlight={highlight}
+                      onHighlight={setHighlight}
+                      selected={sel}
+                      onSelect={(i) => {
+                        if (i != null && tab === "3d") setTab("plan");
+                        selectLanding(i);
+                      }}
+                    />
+                  )}
                 </div>
               </div>
-
-              {(hasLandings || availableRunCm != null) && (
-                <StairsRunStrip
-                  stair={stair}
-                  availableRun={availableRunCm}
-                  fill={fill}
-                  onFill={setFill}
-                  highlight={highlight}
-                  onHighlight={setHighlight}
-                  selected={sel}
-                  onSelect={(i) => {
-                    if (i != null && tab === "3d") setTab("plan");
-                    selectLanding(i);
-                  }}
-                />
-              )}
 
               {options.length > 1 && (
                 <div className="bg-lime-100 border-4 border-black shadow-[4px_4px_0px_#000] p-2.5 flex items-center gap-2">
@@ -682,7 +564,7 @@ export default function StairsCalculator() {
                       setTab(t.id);
                       if (t.id === "3d") selectLanding(null); // nothing to select in 3D
                     }}
-                    className={`relative flex h-9 items-center gap-1.5 border-r-4 last:border-r-0 border-black px-4 text-xs font-black uppercase ${tab === t.id ? "text-lime-100" : "text-black hover:bg-lime-100"}`}
+                    className={`relative flex h-9 items-center gap-1.5 border-r-4 last:border-r-0 border-black px-2.5 sm:px-4 text-xs font-black uppercase ${tab === t.id ? "text-lime-100" : "text-black hover:bg-lime-100"}`}
                   >
                     {tab === t.id && <motion.span layoutId="stairs-tab" className="absolute inset-0 bg-lime-900" transition={{ type: "spring", stiffness: 500, damping: 34 }} />}
                     <span className="relative">{t.label}</span>
@@ -696,34 +578,20 @@ export default function StairsCalculator() {
                 aria-pressed={flip}
                 onClick={flipDirection}
                 title={flip ? "Climbing right to left — flip back" : "Climb right to left"}
+                aria-label="Flip: climb the other way"
                 className="flex h-9 items-center gap-1.5 border-4 border-black bg-white px-2 text-xs font-black uppercase shadow-[3px_3px_0px_#000] hover:bg-lime-100 active:translate-x-[3px] active:translate-y-[3px] active:shadow-none aria-pressed:bg-lime-900 aria-pressed:text-lime-100"
               >
                 <motion.span animate={{ rotateY: flip ? 180 : 0 }} transition={{ type: "spring", stiffness: 300, damping: 20 }} className="flex">
                   <ArrowLeftRight className="h-4 w-4" strokeWidth={3} />
                 </motion.span>
-                Flip
+                <span className="hidden sm:inline">Flip</span>
               </button>
-              <LevelChip value={baseLevel} onChange={setBaseLevel} />
               <StairsExport include={include} onInclude={setInclude} scale={scale} onScale={setScale} units={units} onUnits={setUnits} onDxf={() => exportFile("dxf")} onSvg={() => exportFile("svg")} />
             </div>
 
             <AnimatePresence mode="wait" initial={false}>
               {tab === "section" ? (
                 <motion.div key="section" initial={{ opacity: 0, x: -16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 16 }} transition={{ duration: 0.18 }} className="grid gap-3 [&>*]:min-w-0">
-                  {hasLandings && (
-                    <div className="flex min-h-10 flex-wrap items-center gap-x-4 gap-y-2">
-                      <AnimatePresence mode="wait" initial={false}>
-                        {selPiece ? (
-                          landingBar(false)
-                        ) : (
-                          <motion.div key="shared" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.12 }} className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                            <Stepper label="Landings" cm={sharedLength} onChange={setShared} step={10} min={60} badge={filling && firstAuto >= 0 ? "fill" : null} onFocusChange={(on) => setHighlight(on ? "landing" : null)} />
-                            <span className="text-[11px] font-black uppercase text-lime-800">Tap a landing to size it alone</span>
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
-                    </div>
-                  )}
                   <StairsDiagram
                     stair={stair}
                     landingLength={rules.landingLength}
@@ -734,6 +602,7 @@ export default function StairsCalculator() {
                     flip={flip}
                     selected={sel}
                     onSelectLanding={selectLanding}
+                    landing={landingEdits}
                   />
                   {/* one step, close up, with the tread you can tune */}
                   <div className="bg-lime-100 border-4 border-black shadow-[4px_4px_0px_#000] p-3 grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] gap-4 items-center">
@@ -783,28 +652,14 @@ export default function StairsCalculator() {
                 </motion.div>
               ) : (
                 <motion.div key="plan" initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -16 }} transition={{ duration: 0.18 }} className="grid gap-3 [&>*]:min-w-0">
-                  {/* the landing bar takes this row's place while a landing is selected: nothing covers the drawing */}
-                  <div className="flex min-h-10 flex-wrap items-center gap-x-4 gap-y-2">
-                    <AnimatePresence mode="wait" initial={false}>
-                      {selPiece ? (
-                        landingBar(true)
-                      ) : (
-                        <motion.div key="shared" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.12 }} className="flex flex-1 flex-wrap items-center gap-x-4 gap-y-2">
-                          <Stepper label="Width" cm={widthCm} onChange={setWidthCm} step={10} min={50} onFocusChange={(on) => setHighlight(on ? "width" : null)} />
-                          {hasLandings && <Stepper label="Landings" cm={sharedLength} onChange={setShared} step={10} min={60} badge={filling && firstAuto >= 0 ? "fill" : null} onFocusChange={(on) => setHighlight(on ? "landing" : null)} />}
-                          <span className="ml-auto font-mono text-xs font-bold text-lime-800">
-                            {fmtM(drawing.footprint.width)} × {fmtM(drawing.footprint.height)} m
-                          </span>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  </div>
                   <StairsPlan
                     stair={stair}
                     pieces={drawing.pieces}
                     crossings={crossings}
                     levels={drawing.levels}
                     width={widthCm}
+                    onWidth={setWidthCm}
+                    onBaseLevel={(cm) => setBaseLevel(String(cm / 100))}
                     landingLength={rules.landingLength}
                     turns={stairTurns}
                     startHeading={startHeading}
@@ -812,7 +667,9 @@ export default function StairsCalculator() {
                     onHighlight={setHighlight}
                     selected={sel}
                     onSelect={selectLanding}
-                    preview={preview}
+                    landing={landingEdits}
+                    footprint={drawing.hasTurns ? `${fmtM(drawing.footprint.width)} × ${fmtM(drawing.footprint.height)} m` : null}
+                    showHint={!hintSeen}
                     minHeadroom={minHeadroom}
                   />
                   {hasLandings && <StairsRunBreakdown stair={stair} pieces={drawing.pieces} levels={drawing.levels} highlight={highlight} onHighlight={setHighlight} width={widthCm} />}
