@@ -6,6 +6,11 @@ import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover
 import { motion, AnimatePresence } from "framer-motion";
 import { MoveUp, Minus, Plus, SlidersHorizontal, AlertTriangle, Check, HelpCircle } from "lucide-react";
 import StairsDiagram, { StepDetail } from "@/components/StairsDiagram";
+import StairsPlan from "@/components/StairsPlan";
+import StairsRunBreakdown from "@/components/StairsRunBreakdown";
+import StairsExport from "@/components/StairsExport";
+import { buildStairDrawing, overlapFix, TURN_LABELS } from "@/lib/stairPlan";
+import { exportDxf, exportSvg, exportFileName, stairCode } from "@/lib/stairExport";
 import { DEFAULT_RULES, generateOptions, bestOption, buildStair, treadRange, minRunFor, fmtCm, fmtM } from "@/lib/stairs";
 
 const inputClass =
@@ -19,8 +24,31 @@ const GLOSSARY = {
   steps: "The number of risers. Leave empty to see every count that works.",
   riser: "The height of a single step.",
   tread: "The depth of a single step — where the foot lands.",
-  landing: "A flat rest between flights. One is added whenever a flight would climb more than the limit set in Rules.",
+  landing: "A flat rest between flights. One is added whenever a flight would climb more than the limit set in Rules. Click a landing in the plan to turn the stair there.",
+  width: "The clear width of the stair, side to side. Used for the plan and the export.",
 };
+
+const download = (content, filename, type) => {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+};
+
+const pieceName = (p) => `${p.kind === "flight" ? "Flight" : "Landing"} ${p.index + 1}`;
+
+/** A number that pops when it changes. */
+function Pop({ children }) {
+  return (
+    <motion.span key={String(children)} initial={{ y: -6, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ duration: 0.2 }} className="inline-block">
+      {children}
+    </motion.span>
+  );
+}
 
 const num = (v) => {
   const n = parseFloat(v);
@@ -78,6 +106,13 @@ export default function StairsCalculator() {
   const [selectedKey, setSelectedKey] = useState(null);
   const [treadOverride, setTreadOverride] = useState(null); // { key, tread }
   const [highlight, setHighlight] = useState(null);
+  // Plan and export
+  const [width, setWidth] = useState("1.2");
+  const [turns, setTurns] = useState([]); // per landing: straight | left | right | uleft | uright
+  const [include, setInclude] = useState("both");
+  const [scale, setScale] = useState(50);
+  const [units, setUnits] = useState("m");
+  const [baseLevel, setBaseLevel] = useState("0");
 
   const heightCm = num(height) != null ? num(height) * 100 : null;
   const availableRunCm = num(distance) != null ? num(distance) * 100 : null;
@@ -99,6 +134,32 @@ export default function StairsCalculator() {
     base && treadOverride?.key === base.key
       ? buildStair({ steps: base.steps, riser: base.riser, tread: treadOverride.tread, targetHeight: heightCm, availableRun: availableRunCm }, rules)
       : base;
+
+  // ---- Plan: width, turns, levels ----
+  const widthCm = num(width) != null ? num(width) * 100 : null;
+  const baseLevelCm = Number.isFinite(parseFloat(baseLevel)) ? parseFloat(baseLevel) * 100 : 0;
+  const stairTurns = stair ? Array.from({ length: stair.landings }, (_, i) => turns[i] ?? "straight") : [];
+  const drawingOpts = { landingLength: rules.landingLength, width: widthCm, turns: stairTurns, baseLevel: baseLevelCm, scale };
+  const drawing = useMemo(
+    () => (stair && widthCm ? buildStairDrawing(stair, { ...drawingOpts, units: "m" }) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [stair, widthCm, stairTurns.join(","), baseLevelCm, scale, rules.landingLength]
+  );
+  const setTurn = (i, t) =>
+    setTurns((prev) => {
+      const next = [...prev];
+      next[i] = t;
+      return next;
+    });
+  const exportFile = (kind) => {
+    const code = stairCode(stair, widthCm, stairTurns);
+    if (kind === "dxf") {
+      const d = buildStairDrawing(stair, { ...drawingOpts, units });
+      download(exportDxf(d, { include, units, code }), exportFileName(code, include, "dxf"), "application/dxf");
+    } else {
+      download(exportSvg(drawing, { include, scale }), exportFileName(code, include, "svg"), "image/svg+xml");
+    }
+  };
 
   // ---- Field hints ----
   let heightHint = null;
@@ -197,6 +258,15 @@ export default function StairsCalculator() {
     }
   }
 
+  if (drawing && drawing.overlaps.length > 0) {
+    const [a, b] = drawing.overlaps[0];
+    const fix = overlapFix(stair, drawingOpts);
+    issues.push({
+      text: `${pieceName(a)} and ${pieceName(b).toLowerCase()} overlap in plan. Turn a landing the other way.`,
+      actions: fix ? [{ label: `Landing ${fix.landing + 1}: ${TURN_LABELS[fix.turn].toLowerCase()}`, apply: () => setTurn(fix.landing, fix.turn) }] : [],
+    });
+  }
+
   const index = base ? options.findIndex((o) => o.key === base.key) : -1;
   const recommended = bestOption(options);
   const byRiser = heightCm == null; // slider walks risers when the height is open
@@ -206,10 +276,11 @@ export default function StairsCalculator() {
       <h2 className="text-xl md:text-2xl font-black text-lime-900 mb-4 uppercase tracking-tight">Stair Builder</h2>
 
       <div className="grid gap-4 [&>*]:min-w-0">
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-4 gap-y-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-x-4 gap-y-2">
           <Field label="Height (m)" term="rise" onHighlight={setHighlight} step="0.01" placeholder="e.g. 1.20" value={height} onChange={(e) => setHeight(e.target.value)} hint={heightHint} />
           <Field label="Available run (m)" term="run" onHighlight={setHighlight} step="0.01" placeholder="No limit" value={distance} onChange={(e) => setDistance(e.target.value)} hint={runHint} fix={runFix} bad={runBad} />
           <Field label="Steps" term="steps" onHighlight={setHighlight} step="1" placeholder="Auto" value={steps} onChange={(e) => setSteps(e.target.value)} hint={stepsHint} fix={stepsFix} bad={stepsBad} />
+          <Field label="Width (m)" term="width" onHighlight={setHighlight} step="0.05" placeholder="e.g. 1.20" value={width} onChange={(e) => setWidth(e.target.value)} hint={widthCm ? null : "Needed for the plan"} />
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
@@ -280,14 +351,36 @@ export default function StairsCalculator() {
 
         {stair && (
           <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="grid gap-4 [&>*]:min-w-0">
-            <div className="bg-lime-900 text-lime-100 border-4 border-black shadow-[8px_8px_0px_#000] p-4 text-center">
-              <div className="text-2xl md:text-3xl font-black leading-tight">
-                {stair.steps} steps · Riser {fmtCm(stair.riser)} · Tread {fmtCm(stair.tread)} cm
+            <div className="bg-lime-900 text-lime-100 border-4 border-black shadow-[8px_8px_0px_#000]">
+              <div className="grid grid-cols-3 divide-x-4 divide-lime-700 text-center">
+                {[
+                  { label: "Steps", value: stair.steps, unit: "" },
+                  { label: "Riser", value: fmtCm(stair.riser), unit: "cm" },
+                  { label: "Tread", value: fmtCm(stair.tread), unit: "cm" },
+                ].map((c) => (
+                  <div key={c.label} className="px-2 py-3">
+                    <div className="text-[11px] md:text-xs font-black uppercase tracking-widest text-lime-300">{c.label}</div>
+                    <div className="font-mono text-3xl md:text-4xl font-black leading-none tabular-nums">
+                      <Pop>{c.value}</Pop>
+                      {c.unit && <span className="ml-1 text-sm md:text-base font-bold">{c.unit}</span>}
+                    </div>
+                  </div>
+                ))}
               </div>
-              <div className="text-lime-300 font-bold mt-1">
-                Rise {fmtM(stair.rise)} m · Run {fmtM(stair.run)} m
-                {stair.landings > 0 && ` · ${stair.landings} landing${stair.landings > 1 ? "s" : ""}`}
-                {stair.slopePct != null && ` · ${Math.round(stair.slopePct)}%`}
+              <div className="flex flex-wrap justify-center gap-x-5 gap-y-1 border-t-4 border-lime-700 px-3 py-2 text-sm font-bold text-lime-300">
+                <span>Rise <b className="font-mono text-lime-100">{fmtM(stair.rise)} m</b></span>
+                <span>Run <b className="font-mono text-lime-100">{fmtM(stair.run)} m</b></span>
+                <span>
+                  <b className="font-mono text-lime-100">{stair.flights.length}</b> flight{stair.flights.length > 1 ? "s" : ""}
+                  {stair.flights.length > 1 && <> of <b className="font-mono text-lime-100">{stair.flights.join(" + ")}</b></>}
+                </span>
+                {stair.slopePct != null && <span>Slope <b className="font-mono text-lime-100">{Math.round(stair.slopePct)}%</b></span>}
+                {widthCm && <span>Width <b className="font-mono text-lime-100">{fmtM(widthCm)} m</b></span>}
+                {drawing?.hasTurns && (
+                  <span>
+                    Footprint <b className="font-mono text-lime-100">{fmtM(drawing.footprint.width)} × {fmtM(drawing.footprint.height)} m</b>
+                  </span>
+                )}
               </div>
             </div>
 
@@ -320,7 +413,29 @@ export default function StairsCalculator() {
               </div>
             )}
 
-            <StairsDiagram stair={stair} landingLength={rules.landingLength} availableRun={availableRunCm} highlight={highlight} />
+            {drawing && stair.landings > 0 && (
+              <StairsRunBreakdown
+                stair={stair}
+                drawing={drawing}
+                baseLevel={baseLevelCm}
+                highlight={highlight}
+                onHighlight={setHighlight}
+                onTurn={setTurn}
+                landingLength={rules.landingLength}
+                width={widthCm}
+              />
+            )}
+
+            <StairsDiagram
+              stair={stair}
+              landingLength={rules.landingLength}
+              availableRun={availableRunCm}
+              highlight={highlight}
+              baseLevel={baseLevelCm}
+              unfolded={Boolean(drawing?.hasTurns)}
+            />
+
+            {drawing && <StairsPlan drawing={drawing} scale={scale} highlight={highlight} onHighlight={setHighlight} onTurn={setTurn} />}
 
             <div className="bg-lime-100 border-4 border-black shadow-[4px_4px_0px_#000] p-4 grid grid-cols-1 md:grid-cols-2 gap-4 items-center [&>*]:min-w-0">
               <StepDetail riser={stair.riser} tread={stair.tread} highlight={highlight} />
@@ -392,6 +507,25 @@ export default function StairsCalculator() {
                   </li>
                 ))}
               </ul>
+            )}
+
+            {drawing ? (
+              <StairsExport
+                  include={include}
+                  onInclude={setInclude}
+                  scale={scale}
+                  onScale={setScale}
+                  units={units}
+                  onUnits={setUnits}
+                  baseLevel={baseLevel}
+                  onBaseLevel={setBaseLevel}
+                  onDxf={() => exportFile("dxf")}
+                  onSvg={() => exportFile("svg")}
+                />
+            ) : (
+              <div className="bg-lime-100 border-4 border-dashed border-black p-6 text-center text-lime-800 font-bold uppercase">
+                Enter a width to see the plan and export it
+              </div>
             )}
           </motion.div>
         )}
