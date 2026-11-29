@@ -78,7 +78,7 @@ function makeFigure() {
  * up to the upper level. Points are in cm (plan x, y, height).
  */
 function walkPath(stair, pieces, starts) {
-  const pts = [{ x: -LEAD, y: 0, z: 0 }];
+  const pts = [{ ...at(pieces[0].c, pieces[0].h, -LEAD, 0), z: 0 }];
   for (const p of pieces) {
     if (p.kind === "flight") {
       const y0 = starts[p.index];
@@ -170,7 +170,8 @@ export default function Stairs3D({ stair, pieces, crossings, width }) {
       const center = box.getCenter(new THREE.Vector3());
       const radius = Math.max(1.5, size.length() / 2);
       const dist = (radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2))) * 0.72;
-      const dir = new THREE.Vector3(-0.75, 0.62, 1).normalize(); // from the front left, a little above
+      // from the front, a little above, on the side the stair starts from
+      const dir = new THREE.Vector3(three.current?.startHeading === 2 ? 0.75 : -0.75, 0.62, 1).normalize();
       camera.position.copy(center).addScaledVector(dir, dist);
       controls.target.copy(center);
       sun.target.position.copy(center);
@@ -216,7 +217,7 @@ export default function Stairs3D({ stair, pieces, crossings, width }) {
       acc += r * stair.riser;
     }
   }
-  const key = `${stair.key}|${stair.tread}|${width}|${pieces.map((p) => `${p.id}${p.turn ?? ""}${p.depth ?? ""}`).join(",")}|${crossings.map((c) => `${c.upper.id}${c.ok}`).join(",")}`;
+  const key = `${stair.key}|${stair.tread}|${width}|${pieces.map((p) => `${p.id}${p.h}${p.turn ?? ""}${p.depth ?? ""}`).join(",")}|${crossings.map((c) => `${c.upper.id}${c.ok}`).join(",")}`;
 
   useEffect(() => {
     const t = three.current;
@@ -258,15 +259,20 @@ export default function Stairs3D({ stair, pieces, crossings, width }) {
     // The figure waits at the bottom, facing up the stair
     const path = walkPath(stair, pieces, starts);
     t.figure.position.copy(world(path[0].x, path[0].y, path[0].z));
-    t.figure.rotation.y = 0;
+    t.figure.rotation.y = (pieces[0].h * Math.PI) / 2;
     t.path = path;
+    t.startHeading = pieces[0].h;
 
     // Re-frame when the stair has changed shape noticeably, otherwise keep the user's view
-    const size = new THREE.Box3().setFromObject(t.group).getSize(new THREE.Vector3());
+    const box = new THREE.Box3().setFromObject(t.group);
+    const size = box.getSize(new THREE.Vector3());
+    const mid = box.getCenter(new THREE.Vector3());
     const prev = t.lastSize;
-    if (!prev || Math.abs(size.x - prev.x) > 0.6 || Math.abs(size.z - prev.z) > 0.6 || Math.abs(size.y - prev.y) > 0.4) t.fit();
+    const moved = t.lastMid && mid.distanceTo(t.lastMid) > 0.6; // e.g. flipped to climb the other way
+    if (!prev || moved || Math.abs(size.x - prev.x) > 0.6 || Math.abs(size.z - prev.z) > 0.6 || Math.abs(size.y - prev.y) > 0.4) t.fit();
     else t.render();
     t.lastSize = size;
+    t.lastMid = mid;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
@@ -313,7 +319,7 @@ export default function Stairs3D({ stair, pieces, crossings, width }) {
     setWalking(false);
     const p = t.path[0];
     t.figure.position.copy(world(p.x, p.y, p.z));
-    t.figure.rotation.y = 0;
+    t.figure.rotation.y = (t.startHeading * Math.PI) / 2;
     t.figure.userData.legs.forEach((l) => (l.rotation.z = 0));
     t.render();
   };

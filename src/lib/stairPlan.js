@@ -71,35 +71,39 @@ export const fmtLen = (cm, units = "m") =>
   units === "mm" ? `${Math.round(cm * 10)}` : units === "cm" ? `${parseFloat(cm.toFixed(1))}` : fmt2(cm / 100);
 const fmtCm = (v) => `${parseFloat((Math.round(v * 10) / 10).toFixed(1))}`;
 
+/** Length of landing i along the walk: its own, else the stair's, else the default. */
+const landingLen = (stair, i, landingLength) => stair.landingLengths?.[i] ?? landingLength;
+
 /**
  * The pieces of the stair in plan, walking up: flights and landings, each an axis-aligned rectangle.
- * Turning landings: an L landing is a square of side max(landing length, width); a U landing is as
- * deep as an L landing and spans both flights, the return flight running back alongside the first.
+ * Every landing is as long as its length along the walk (at least the stair's width when it turns):
+ * a straight landing carries straight on; an L landing is as wide as the flight and the next flight
+ * leaves from its side at the far end; a U landing spans both flights, the return flight running
+ * back alongside the first. `startHeading` 0 walks up to the east (left to right), 2 to the west.
  */
-export function layoutPieces(stair, { landingLength, width, turns = [] }) {
+export function layoutPieces(stair, { landingLength, width, turns = [], startHeading = 0 }) {
   const { flights, tread } = stair;
   const w = width;
   const pieces = [];
   let c = { x: 0, y: 0 };
-  let h = 0;
+  let h = startHeading;
   flights.forEach((risers, i) => {
     const L = Math.max(0, (risers - 1) * tread);
     pieces.push({ kind: "flight", index: i, id: `f${i}`, c, h, length: L, risers, ...rectFrame(c, h, 0, L, -w / 2, w / 2) });
     c = at(c, h, L, 0);
     if (i < flights.length - 1) {
       const turn = turns[i] ?? "straight";
-      const a = turn === "straight" ? landingLength : Math.max(landingLength, w);
+      const len = landingLen(stair, i, landingLength);
+      const a = turn === "straight" ? len : Math.max(len, w);
       const piece = { kind: "landing", index: i, id: `l${i}`, c, h, turn, depth: a };
       if (turn === "straight") {
         Object.assign(piece, rectFrame(c, h, 0, a, -w / 2, w / 2), { walk: [at(c, h, a, 0)] });
         c = at(c, h, a, 0);
       } else if (turn === "left" || turn === "right") {
         const sgn = turn === "left" ? 1 : -1;
-        const t0 = sgn > 0 ? -w / 2 : w / 2 - a;
-        const t1 = sgn > 0 ? a - w / 2 : w / 2;
-        Object.assign(piece, rectFrame(c, h, 0, a, t0, t1));
+        Object.assign(piece, rectFrame(c, h, 0, a, -w / 2, w / 2));
         const corner = at(c, h, a - w / 2, 0);
-        const next = at(c, h, a - w / 2, sgn * (a - w / 2));
+        const next = at(c, h, a - w / 2, (sgn * w) / 2);
         piece.walk = [corner, next];
         c = next;
         h = (h + (sgn > 0 ? 1 : 3)) % 4;
@@ -217,11 +221,13 @@ function sideIsFree(piece, sgn, pieces, w, probe) {
  * @param stair     result of buildStair()
  * @param opts      { landingLength, width, turns, baseLevel (cm), scale (e.g. 50), units ('m'|'cm'|'mm') }
  */
-export function buildStairDrawing(stair, { landingLength, width, turns = [], baseLevel = 0, scale = 50, units = "m" }) {
+export function buildStairDrawing(stair, { landingLength, width, turns = [], startHeading = 0, baseLevel = 0, scale = 50, units = "m" }) {
   const A = annotationSizes(scale);
   const w = width;
   const { tread, riser, flights } = stair;
-  const pieces = layoutPieces(stair, { landingLength, width: w, turns });
+  const pieces = layoutPieces(stair, { landingLength, width: w, turns, startHeading });
+  const h0 = startHeading;
+  const origin = { x: 0, y: 0 };
   const overlaps = findOverlaps(pieces);
   const footprint = boundsOf(pieces.map((p) => p.box));
   const hasTurns = turns.slice(0, flights.length - 1).some((t) => t && t !== "straight");
@@ -310,12 +316,12 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], bas
     layer: LAYERS.WALKLINE,
     pts: [end, { x: base.x + nEnd.x * A.arrow * 0.3, y: base.y + nEnd.y * A.arrow * 0.3 }, { x: base.x - nEnd.x * A.arrow * 0.3, y: base.y - nEnd.y * A.arrow * 0.3 }],
   });
-  P.text(LAYERS.WALKLINE, at({ x: 0, y: 0 }, 0, Math.min(tread / 2, A.text * 1.5), -w / 4), "UP", A.small, { rot: 0 });
+  P.text(LAYERS.WALKLINE, at(origin, h0, Math.min(tread / 2, A.text * 1.5), -w / 4), "UP", A.small, { rot: 0 });
 
   // Width across the bottom of the first flight
-  P.dim({ x: 0, y: -w / 2 }, { x: 0, y: w / 2 }, { x: -1, y: 0 }, A.gap, fmtLen(w, units), "width");
-  // Bottom and top levels, just outside the stair
-  P.level({ x: -A.gap * 1.6 - A.text * 3, y: 0 }, baseLevel, { tag: "bottom" });
+  P.dim(at(origin, h0, 0, -w / 2), at(origin, h0, 0, w / 2), vec((h0 + 2) % 4), A.gap, fmtLen(w, units), "width");
+  // Bottom and top levels, just outside the stair (level text runs to the right)
+  P.level(h0 === 2 ? { x: A.gap * 1.6, y: 0 } : at(origin, h0, -A.gap * 1.6 - A.text * 3, 0), baseLevel, { tag: "bottom" });
   P.level(at(end, last.h, A.gap * 0.8 + A.text, 0), baseLevel + topLevel, { tag: "top" });
 
   // Overall footprint (only adds information when the stair turns)
@@ -327,7 +333,7 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], bas
     P.dim({ x: footprint.maxX, y: footprint.minY }, { x: footprint.maxX, y: footprint.maxY }, { x: 1, y: 0 }, off, fmtLen(fh, units), "footprint");
   } else if (flights.length > 1) {
     // A straight stair: the total under the chain of flights and landings
-    P.dim({ x: 0, y: -w / 2 }, { x: stair.run, y: -w / 2 }, { x: 0, y: -1 }, A.gap * 2.2, fmtLen(stair.run, units), "run");
+    P.dim(at(origin, h0, 0, -w / 2), at(origin, h0, stair.run, -w / 2), vec((h0 + 3) % 4), A.gap * 2.2, fmtLen(stair.run, units), "run");
   }
 
   // ---------------- SECTION (unfolded along the walking line) ----------------
@@ -357,8 +363,9 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], bas
     }
     flightSpans.push({ x0, x1: x, y0, y1: y, r, id: `f${f}` });
     if (f < flights.length - 1) {
-      landingSpans.push({ x0: x, x1: x + landingLength, y, id: `l${f}` });
-      x += landingLength;
+      const len = landingLen(stair, f, landingLength);
+      landingSpans.push({ x0: x, x1: x + len, y, id: `l${f}` });
+      x += len;
       prof.push({ x, y });
     }
   });
@@ -394,6 +401,9 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], bas
     });
   });
 
+  // Walking up to the left: the section climbs to the left too
+  if (h0 === 2) mirrorPrims(section);
+
   const planBounds = primitiveBounds(plan);
   const sectionBounds = primitiveBounds(section);
   return {
@@ -406,6 +416,30 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], bas
     hasTurns,
     landingPieces,
   };
+}
+
+/** Mirror primitives left to right in place, keeping text readable. */
+export function mirrorPrims(prims) {
+  const m = (p) => ({ x: -p.x, y: p.y });
+  const swap = { left: "right", right: "left", center: "center" };
+  for (const p of prims) {
+    if (p.t === "line") {
+      p.a = m(p.a);
+      p.b = m(p.b);
+    } else if (p.t === "poly" || p.t === "solid") p.pts = p.pts.map(m);
+    else if (p.t === "circle") p.c = m(p.c);
+    else if (p.t === "text") {
+      p.p = m(p.p);
+      // a mirrored direction at angle r reads at -r; at -90 it turns round to read upwards
+      let rot = -(p.rot ?? 0);
+      if (rot <= -90 + EPS) {
+        rot += 180;
+        p.valign = p.valign === "baseline" ? "top" : p.valign === "top" ? "baseline" : p.valign;
+      } else p.align = swap[p.align] ?? p.align;
+      p.rot = rot;
+    }
+  }
+  return prims;
 }
 
 /** Rough extents of a primitive list, text included (estimated from its height and length). */
@@ -513,4 +547,45 @@ export function crossingFix(stair, opts) {
     if (crossings.every((c) => c.ok)) return { landing: k, turn: tryTurns[k] };
   }
   return null;
+}
+
+// ---- Landing lengths and filling the run ----
+
+/**
+ * The stair with a length for every landing, and its run, fit and slope worked out from them.
+ * Landings take their own length when one is set, else `base`. With `fill` and a run limit, the
+ * landings without their own length share whatever run is left, so the stair ends on the limit.
+ * A turning landing is never shorter than the stair is wide.
+ */
+export function withLandings(stair, { base, overrides = {}, fill = false, availableRun = null, turns = [], width = 0 }) {
+  const n = stair.landings;
+  const own = (i) => (Number.isFinite(overrides[i]) ? overrides[i] : null);
+  const floor = (i) => (turns[i] && turns[i] !== "straight" ? width : 0);
+  const lengths = Array.from({ length: n }, (_, i) => Math.max(own(i) ?? base, floor(i)));
+  const treadRun = stair.treads * stair.tread;
+  const sum = (ls) => ls.reduce((a, b) => a + b, 0);
+  const auto = lengths.map((_, i) => i).filter((i) => own(i) == null);
+  let filled = 0;
+  if (fill && availableRun != null && auto.length > 0) {
+    const extra = availableRun - treadRun - sum(lengths);
+    if (extra > EPS) {
+      // whole centimetres each, any odd bit to the last one, so the stair ends on the limit
+      const each = Math.floor(extra / auto.length);
+      auto.forEach((i) => (lengths[i] += each));
+      lengths[auto[auto.length - 1]] += Math.round((extra - each * auto.length) * 1000) / 1000;
+      filled = extra;
+    }
+  }
+  const run = Math.round((treadRun + sum(lengths)) * 1000) / 1000;
+  return {
+    ...stair,
+    landingLengths: lengths,
+    landingAuto: lengths.map((_, i) => own(i) == null),
+    filled,
+    run,
+    fits: availableRun == null || run <= availableRun + EPS,
+    overBy: availableRun == null ? 0 : Math.round(Math.max(0, run - availableRun) * 1000) / 1000,
+    slopePct: run > 0 ? (stair.rise / run) * 100 : null,
+    slopeDeg: run > 0 ? (Math.atan2(stair.rise, run) * 180) / Math.PI : null,
+  };
 }
