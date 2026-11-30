@@ -357,7 +357,11 @@ export default function StairsPlan({
   put({ key: "top", ...topChip, text: fmtLevel(levels.top) }, true);
   crossings.forEach((x) => {
     const bx = sbox(x.region);
-    put({ key: `cl-${x.lower.id}-${x.upper.id}`, x: (bx.x0 + bx.x1) / 2, y: (bx.y0 + bx.y1) / 2 + 24, text: `↕ ${(x.clearance / 100).toFixed(2)} m`, tone: x.ok ? "white" : "red" }, true);
+    const cx = (bx.x0 + bx.x1) / 2;
+    const cy = (bx.y0 + bx.y1) / 2 + 24;
+    put({ key: `cl-${x.lower.id}-${x.upper.id}`, x: cx, y: cy, text: `↕ ${(x.clearance / 100).toFixed(2)} m`, tone: x.ok ? "white" : "red" }, true);
+    // the two levels that meet here: the one overhead, then the one below it
+    put({ key: `cv-${x.lower.id}-${x.upper.id}`, x: cx, y: cy + 22, text: `${fmtLevel(levels.base + x.upperLevel)} / ${fmtLevel(levels.base + x.lowerLevel)}` });
   });
   // Inside the piece when it fits there; else just beside it, step counts on one side and
   // levels on the other, where the drawing is empty.
@@ -438,6 +442,35 @@ export default function StairsPlan({
               { x: rg.minX, y: rg.maxY },
             ];
             return <path key={`low-${x.lower.id}-${x.upper.id}`} d={path(pts)} fill="url(#plan-red)" fillOpacity="0.8" stroke={RED} strokeWidth="3" pointerEvents="none" />;
+          })}
+
+          {/* Seen from above, a higher piece hides the one below: its edges there are dashed */}
+          {crossings.map((x) => {
+            const rb = sbox(x.region);
+            const cid = `hid-${x.lower.id}-${x.upper.id}`;
+            const lo = x.lower;
+            const dd = DIRS[lo.h];
+            const n = DIRS[(lo.h + 1) % 4];
+            const steps =
+              lo.kind === "flight"
+                ? Array.from({ length: Math.max(0, lo.risers - 2) }, (_, j) => {
+                    const st = (j + 1) * stair.tread;
+                    const a = S({ x: lo.c.x + dd[0] * st + (n[0] * width) / 2, y: lo.c.y + dd[1] * st + (n[1] * width) / 2 });
+                    const z = S({ x: lo.c.x + dd[0] * st - (n[0] * width) / 2, y: lo.c.y + dd[1] * st - (n[1] * width) / 2 });
+                    return `M ${a.x} ${a.y} L ${z.x} ${z.y}`;
+                  }).join(" ")
+                : "";
+            return (
+              <g key={cid} pointerEvents="none">
+                <clipPath id={cid}>
+                  <rect x={rb.x0} y={rb.y0} width={rb.x1 - rb.x0} height={rb.y1 - rb.y0} />
+                </clipPath>
+                <g clipPath={`url(#${cid})`} fill="none" stroke="#000" strokeDasharray="6 4">
+                  <path d={path(lo.pts)} strokeWidth="2.5" />
+                  {steps && <path d={steps} strokeWidth="1.5" />}
+                </g>
+              </g>
+            );
           })}
 
           {/* Walking line, drawn again from the bottom after every turn */}

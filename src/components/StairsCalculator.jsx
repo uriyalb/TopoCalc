@@ -211,7 +211,7 @@ export default function StairsCalculator() {
     const code = stairCode(stair, widthCm, stairTurns);
     if (kind === "dxf") {
       const d = buildStairDrawing(stair, { ...drawingOpts, units });
-      download(exportDxf(d, { include, units, code }), exportFileName(code, include, "dxf"), "application/dxf");
+      download(exportDxf(d, { include, units, code, scale }), exportFileName(code, include, "dxf"), "application/dxf");
     } else {
       download(exportSvg(drawing, { include, scale }), exportFileName(code, include, "svg"), "image/svg+xml");
     }
