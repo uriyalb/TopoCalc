@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { motion } from "framer-motion";
 import { Footprints, Maximize, RotateCcw } from "lucide-react";
-import { STRUCTURE } from "@/lib/stairPlan";
+import { STRUCTURE, landingLevel } from "@/lib/stairPlan";
 
 // Plan headings: east, north, west, south (plan y points north)
 const DIRS = [
@@ -23,6 +23,7 @@ const COLORS = {
   low: "#f87171",
 };
 const TOP_LENGTH = 120; // cm of upper level drawn past the last riser
+const GROUND = -4; // blocks reach just below the ground, so a thin sloping landing has a body
 const LEAD = 80; // cm of ground before the first riser where the figure waits
 const SECONDS_PER_STEP = 0.42;
 
@@ -48,6 +49,26 @@ function block(a, b, bottom, top, color) {
   g.add(mesh);
   g.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color: COLORS.edge })));
   g.position.copy(world((minX + maxX) / 2, (minY + maxY) / 2, (bottom + top) / 2));
+  return g;
+}
+
+/** A landing: a block whose top follows its slope. `level` gives the surface at a plan point (cm). */
+function slopedBlock(box, bottomAt, level, color) {
+  const mid = (level({ x: box.minX, y: box.minY }) + level({ x: box.maxX, y: box.maxY })) / 2;
+  const bottom = bottomAt(mid);
+  const g = block({ x: box.minX, y: box.minY }, { x: box.maxX, y: box.maxY }, bottom, mid, color);
+  if (!g) return null;
+  const mesh = g.children[0];
+  const pos = mesh.geometry.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    if (pos.getY(i) <= 0) continue;
+    const z = level({ x: (g.position.x + pos.getX(i)) * 100, y: -(g.position.z + pos.getZ(i)) * 100 });
+    pos.setY(i, z / 100 - g.position.y);
+  }
+  pos.needsUpdate = true;
+  mesh.geometry.computeVertexNormals();
+  g.children[1].geometry.dispose();
+  g.children[1].geometry = new THREE.EdgesGeometry(mesh.geometry, 20);
   return g;
 }
 
@@ -77,23 +98,23 @@ function makeFigure() {
  * Where the figure walks: the middle of every tread at its height, through each landing,
  * up to the upper level. Points are in cm (plan x, y, height).
  */
-function walkPath(stair, pieces, starts) {
-  const pts = [{ ...at(pieces[0].c, pieces[0].h, -LEAD, 0), z: 0 }];
+function walkPath(pieces) {
+  const first = pieces[0];
+  const pts = [{ ...at(first.c, first.h, -LEAD, 0), z: 0 }];
   for (const p of pieces) {
     if (p.kind === "flight") {
-      const y0 = starts[p.index];
-      pts.push({ ...at(p.c, p.h, -stair.tread / 2, 0), z: y0 });
-      for (let k = 1; k < p.risers; k++) pts.push({ ...at(p.c, p.h, (k - 0.5) * stair.tread, 0), z: y0 + k * stair.riser });
+      pts.push({ ...at(p.c, p.h, -Math.min(16, first === p ? 16 : 10), 0), z: p.z0 });
+      for (const t of p.treads) pts.push({ ...at(p.c, p.h, (t.s0 + t.s1) / 2, 0), z: t.z });
     } else {
-      const lv = starts[p.index + 1];
-      pts.push({ ...at(p.c, p.h, Math.min(30, p.depth / 4), 0), z: lv });
-      for (const q of p.walk) pts.push({ ...q, z: lv });
+      const enter = at(p.c, p.h, Math.min(30, p.depth / 4), 0);
+      pts.push({ ...enter, z: landingLevel(p, enter) });
+      for (const q of p.walk) pts.push({ ...q, z: landingLevel(p, q) });
     }
   }
   const last = pieces[pieces.length - 1];
-  const top = starts[starts.length - 1] + last.risers * stair.riser;
-  pts.push({ ...at(last.c, last.h, last.length + stair.tread / 2, 0), z: top });
-  pts.push({ ...at(last.c, last.h, last.length + TOP_LENGTH * 0.6, 0), z: top });
+  const len = last.length;
+  pts.push({ ...at(last.c, last.h, len + 16, 0), z: last.z1 });
+  pts.push({ ...at(last.c, last.h, len + TOP_LENGTH * 0.6, 0), z: last.z1 });
   return pts;
 }
 
@@ -166,12 +187,24 @@ export default function Stairs3D({ stair, pieces, crossings, width }) {
     const fit = () => {
       const box = new THREE.Box3().setFromObject(group).union(new THREE.Box3().setFromObject(figure));
       if (box.isEmpty()) return;
-      const size = box.getSize(new THREE.Vector3());
       const center = box.getCenter(new THREE.Vector3());
-      const radius = Math.max(1.5, size.length() / 2);
-      const dist = (radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2))) * 0.72;
       // from the front, a little above, on the side the stair starts from
       const dir = new THREE.Vector3(three.current?.startHeading === 2 ? 0.75 : -0.75, 0.62, 1).normalize();
+      // as close as every part of the stair, and the whole figure, still fits with a margin
+      const right = new THREE.Vector3(0, 1, 0).cross(dir).normalize();
+      const up = dir.clone().cross(right);
+      const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 0.88;
+      const tanH = tanV * camera.aspect;
+      let dist = 4;
+      const corner = new THREE.Vector3();
+      for (const part of [...group.children, figure]) {
+        const b = new THREE.Box3().setFromObject(part);
+        if (b.isEmpty()) continue;
+        for (let i = 0; i < 8; i++) {
+          corner.set(i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z).sub(center);
+          dist = Math.max(dist, corner.dot(dir) + Math.max(Math.abs(corner.dot(right)) / tanH, Math.abs(corner.dot(up)) / tanV));
+        }
+      }
       camera.position.copy(center).addScaledVector(dir, dist);
       controls.target.copy(center);
       sun.target.position.copy(center);
@@ -209,15 +242,7 @@ export default function Stairs3D({ stair, pieces, crossings, width }) {
   }, []);
 
   // The stair itself: rebuilt whenever it changes
-  const starts = [];
-  {
-    let acc = 0;
-    for (const r of stair.flights) {
-      starts.push(acc);
-      acc += r * stair.riser;
-    }
-  }
-  const key = `${stair.key}|${stair.tread}|${width}|${pieces.map((p) => `${p.id}${p.h}${p.turn ?? ""}${p.depth ?? ""}`).join(",")}|${crossings.map((c) => `${c.upper.id}${c.ok}`).join(",")}`;
+  const key = `${stair.key}|${stair.tread}|${stair.topTread}|${stair.slope}|${width}|${pieces.map((p) => `${p.id}${p.h}${p.turn ?? ""}${p.depth ?? ""}${p.flow ?? ""}${p.risers ?? ""}`).join(",")}|${crossings.map((c) => `${c.upper.id}${c.ok}`).join(",")}`;
 
   useEffect(() => {
     const t = three.current;
@@ -238,26 +263,23 @@ export default function Stairs3D({ stair, pieces, crossings, width }) {
     const w = width;
 
     for (const p of pieces) {
+      const colour = low.has(p.id) ? COLORS.low : p.kind === "flight" ? COLORS.flight : COLORS.landing;
       if (p.kind === "flight") {
-        const y0 = starts[p.index];
-        for (let k = 1; k < p.risers; k++) {
-          const top = y0 + k * stair.riser;
-          const bottom = overhead.has(p.id) ? top - stair.riser - STRUCTURE : 0;
-          add(block(at(p.c, p.h, (k - 1) * stair.tread, -w / 2), at(p.c, p.h, k * stair.tread, w / 2), bottom, top, low.has(p.id) ? COLORS.low : COLORS.flight));
+        for (const st of p.treads) {
+          const bottom = overhead.has(p.id) ? st.z - stair.riser - STRUCTURE : GROUND;
+          add(block(at(p.c, p.h, st.s0, -w / 2), at(p.c, p.h, st.s1, w / 2), bottom, st.z, colour));
         }
       } else {
-        const lv = starts[p.index + 1];
-        const bottom = overhead.has(p.id) ? lv - STRUCTURE : 0;
-        add(block({ x: p.box.minX, y: p.box.minY }, { x: p.box.maxX, y: p.box.maxY }, bottom, lv, low.has(p.id) ? COLORS.low : COLORS.landing));
+        add(slopedBlock(p.box, (z) => (overhead.has(p.id) ? z - STRUCTURE : GROUND), (q) => landingLevel(p, q), colour));
       }
     }
     // The upper level the stair arrives at
     const last = pieces[pieces.length - 1];
-    const topLevel = starts[starts.length - 1] + last.risers * stair.riser;
-    add(block(at(last.c, last.h, last.length, -w / 2), at(last.c, last.h, last.length + TOP_LENGTH, w / 2), overhead.has(last.id) ? topLevel - STRUCTURE : 0, topLevel, COLORS.top));
+    const topLevel = last.z1;
+    add(block(at(last.c, last.h, last.length, -w / 2), at(last.c, last.h, last.length + TOP_LENGTH, w / 2), overhead.has(last.id) ? topLevel - STRUCTURE : GROUND, topLevel, COLORS.top));
 
     // The figure waits at the bottom, facing up the stair
-    const path = walkPath(stair, pieces, starts);
+    const path = walkPath(pieces);
     t.figure.position.copy(world(path[0].x, path[0].y, path[0].z));
     t.figure.rotation.y = (pieces[0].h * Math.PI) / 2;
     t.path = path;

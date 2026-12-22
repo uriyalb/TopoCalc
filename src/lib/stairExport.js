@@ -4,14 +4,11 @@ import { toSvg } from "./stairSvg";
 
 const GAP = 200; // cm between the plan and the section
 
-/** Short code for the stair, used in block and file names: 9R-16.7-28-W120[-LU]. */
-export function stairCode(stair, width, turns = []) {
-  const t = turns
-    .slice(0, stair.landings)
-    .map((x) => ({ straight: "S", left: "L", right: "R", uleft: "UL", uright: "UR" })[x] ?? "S")
-    .join("");
+/** Short code for the stair, used in block and file names: 9R-14.7-33-W120[-LU]. */
+export function stairCode(stair) {
+  const t = stair.turns.map((x) => ({ straight: "S", left: "L", right: "R", uleft: "UL", uright: "UR" })[x]).join("");
   const tPart = /[^S]/.test(t) ? `-${t}` : "";
-  return `${stair.steps}R-${stair.riser}-${stair.tread}-W${Math.round(width)}${tPart}`;
+  return `${stair.steps}R-${stair.riser}-${stair.tread}-W${Math.round(stair.width)}${tPart}`;
 }
 
 /** Lay the chosen drawings out side by side: plan first, section to its right, bottoms aligned. */
