@@ -3,24 +3,26 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import { motion, AnimatePresence, MotionConfig } from "framer-motion";
-import { MoveUp, Minus, Plus, SlidersHorizontal, HelpCircle, RotateCcw, ArrowLeftRight, UnfoldHorizontal, Undo2 } from "lucide-react";
+import { MoveUp, Minus, Plus, HelpCircle, RotateCcw, ArrowLeftRight, Undo2 } from "lucide-react";
 import StairsDiagram, { StepDetail } from "@/components/StairsDiagram";
 import StairsPlan from "@/components/StairsPlan";
 import StairsRunBar from "@/components/StairsRunBar";
 import StairsRunBreakdown from "@/components/StairsRunBreakdown";
 import StairsExport from "@/components/StairsExport";
-import StairsAdvanced, { ModeSwitch } from "@/components/StairsAdvanced";
+import ModeSwitch from "@/components/StairsModeSwitch";
+import StairsSettings from "@/components/StairsSettings";
 import StairsNotes from "@/components/StairsNotes";
 // three.js is big: the 3D view loads the first time its tab is opened
 const Stairs3D = lazy(() => import("@/components/Stairs3D"));
 import { buildStairDrawing, findCrossings, crossingFix, DEFAULT_HEADROOM, TURN_LABELS, MIRROR } from "@/lib/stairPlan";
 import { exportDxf, exportSvg, exportFileName, stairCode } from "@/lib/stairExport";
 import { landingName } from "@/lib/stairProfile";
+import { bottomOf, groupOfPiece, setBottom, setHeight, setTop, settingOf, topIsLow, waitsForBottom } from "@/lib/stairSettings";
 import { useHistory } from "@/lib/useHistory";
-import { DEFAULT_RULES, WIDE_RANGE, PLAIN, DEFAULT_SLOPE, DEFAULT_TOP_TREAD, MIN_FLIGHT, generateOptions, findFixes, nearHeights, nearStair, bestOption, buildStair, treadRange, minRunFor, fmtCm, fmtM, fmtM2 } from "@/lib/stairs";
+import { DEFAULT_RULES, WIDE_RANGE, PLAIN, DEFAULT_SLOPE, DEFAULT_TOP_TREAD, MIN_FLIGHT, generateOptions, findFixes, closeGap, nearHeights, nearStair, bestOption, buildStair, treadRange, minRunFor, fmtCm, fmtM, fmtM2 } from "@/lib/stairs";
 
 const inputClass =
-  "h-11 border-4 border-black text-base md:text-lg px-2 font-bold bg-white shadow-[4px_4px_0px_#000] focus-visible:ring-0 focus-visible:ring-offset-0";
+  "h-10 border-4 border-black text-base px-1.5 sm:px-2 font-bold bg-white shadow-[4px_4px_0px_#000] focus-visible:ring-0 focus-visible:ring-offset-0 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none";
 const labelClass = "text-lime-800 text-xs md:text-sm font-black uppercase";
 const squareBtn =
   "inline-flex items-center justify-center bg-lime-500 hover:bg-lime-600 text-black border-4 border-black shadow-[3px_3px_0px_#000] h-10 w-10 p-0 shrink-0 transition-transform active:translate-x-[3px] active:translate-y-[3px] active:shadow-none disabled:opacity-40";
@@ -30,9 +32,9 @@ const ghostBtn =
 const GLOSSARY = {
   rise: "The height to climb, from the lower level to the upper one.",
   flights: "Steps from one landing to the next. Auto splits them evenly; 3 or 5 repeats the same flight all the way up.",
-  run: "How long the stair may be, landings included. Leave empty for no limit. Fill (under the result) stretches the landings so the stair is exactly this long.",
+  run: "How long the stair may be, landings included. Leave empty for no limit. To use all of it, turn on Stretch, under Landings.",
   steps: "The number of risers. Leave empty to see every count that works.",
-  riser: "The height of one step.",
+  riser: "The height of one step. Leave empty to let it fit the height; type 15 to have every step exactly 15 cm.",
   tread: "The depth of one step — where the foot lands.",
 };
 
@@ -80,19 +82,20 @@ function Term({ id, onHighlight }) {
   );
 }
 
-function Field({ label, unit, term, onHighlight, hint, fix, bad, ...props }) {
+function Field({ setting, label, unit, term, onHighlight, hint, fix, bad, pulse, ...props }) {
   return (
-    <div className="min-w-0">
-      <label className={`${labelClass} block mb-1.5 truncate`}>
+    <div className="min-w-0" data-setting={setting}>
+      <label htmlFor={`set-${setting}`} className="mb-1 block truncate text-[11px] font-black uppercase text-lime-800 sm:text-xs">
         {label}
         {term && <Term id={term} onHighlight={onHighlight} />}
       </label>
       <div className="relative">
-        <Input type="number" min="0" inputMode="decimal" className={`${inputClass} ${unit ? "pr-7" : ""} ${bad ? "bg-red-100" : ""}`} {...props} />
-        {unit && <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-black text-lime-700">{unit}</span>}
+        {pulse?.id === setting && <span key={pulse.n} className="stairs-pulse pointer-events-none absolute inset-0" aria-hidden="true" />}
+        <Input id={`set-${setting}`} type="number" inputMode="decimal" className={`${inputClass} ${unit ? "pr-5 sm:pr-7" : ""} ${bad ? "bg-red-100" : ""}`} {...props} />
+        {unit && <span className="pointer-events-none absolute right-1.5 sm:right-2.5 top-1/2 -translate-y-1/2 text-xs font-black text-lime-700">{unit}</span>}
       </div>
       {/* always one line, so nothing below moves when it changes */}
-      <div className={`mt-1.5 h-4 whitespace-nowrap text-xs font-bold leading-4 ${bad ? "text-red-800" : "text-lime-700"}`}>
+      <div className={`mt-1 h-4 whitespace-nowrap text-xs font-bold leading-4 ${bad ? "text-red-800" : "text-lime-700"}`}>
         {fix ? (
           <button onClick={fix.apply} title={hint} className="underline font-black uppercase">
             Use {fix.label}
@@ -130,9 +133,15 @@ const remember = (key, value) => {
 /** Everything that defines the stair, in one place so that any change can be undone. */
 const START = {
   mode: "basic",
+  // Levels and height are text, as typed, in metres; `from` says which of top and height is kept
+  bottom: "",
+  top: "",
   height: "",
+  from: "height",
   distance: "",
   steps: "",
+  riser: "", // cm; empty lets it fit the height
+  rest: null, // "bottom" | "top": where a path takes the height the steps can't
   rules: DEFAULT_RULES,
   rounding: { basic: 1, advanced: 0.1 }, // slopes make up odd millimetres, so Advanced rounds finer
   repeat: null,
@@ -143,7 +152,6 @@ const START = {
   overrides: {}, // landing index -> its own length
   fill: false,
   flip: false,
-  baseLevel: 0, // cm
   // Advanced
   flightSteps: {},
   topTreadOn: true,
@@ -156,6 +164,8 @@ const START = {
   endLength: 0,
 };
 const NEW_END = 150; // cm, a landing just added at either end
+const TALLEST = 3000; // cm: more than this is a level typed as a height
+const onDesk = () => window.matchMedia("(min-width: 1024px)").matches;
 
 const without = (obj, key) => {
   const next = { ...obj };
@@ -164,48 +174,90 @@ const without = (obj, key) => {
 };
 const mapFlows = (flows, f) => Object.fromEntries(Object.entries(flows).map(([k, v]) => [k, f(v)]));
 
+// ---- What the engine is given, from what was typed ----
+const fixedRiserOf = (c) => {
+  const v = num(c.riser);
+  return v != null && v >= 5 && v <= 25 ? v : null;
+};
+const rulesOf = (c) => {
+  const roundTo = c.rounding[c.mode];
+  const riser = fixedRiserOf(c);
+  if (riser == null) return { ...c.rules, roundTo };
+  // a riser of 14.5 needs rounding at least that fine
+  const fine = [1, 0.5, 0.1].find((r) => Math.abs(riser / r - Math.round(riser / r)) < 1e-6) ?? 0.1;
+  return { ...c.rules, minRiser: riser, maxRiser: riser, roundTo: Math.min(roundTo, fine) };
+};
+const detailOf = (c) => {
+  const both = { ...PLAIN, repeat: c.repeat, overrides: c.overrides, fill: c.fill, turns: c.turns, width: c.width };
+  if (c.mode !== "advanced") return both;
+  return {
+    ...both,
+    flightSteps: c.flightSteps,
+    topTread: c.topTreadOn ? c.topTread : 0,
+    slope: c.slopeOn ? c.slope : 0,
+    flow: c.flow,
+    flows: c.flows,
+    startLength: c.startLength,
+    endLength: c.endLength,
+  };
+};
+/** From Basic to one setting of Advanced: that one is turned on, and nothing else changes. */
+const advancedWith = (c, id) => ({
+  mode: "advanced",
+  topTreadOn: id === "topTread",
+  slopeOn: id === "slope" || id === "flow",
+  startLength: id === "start" ? NEW_END : 0,
+  endLength: id === "end" ? NEW_END : 0,
+  flightSteps: {},
+  // a slope adds millimetres, so the riser needs them too
+  rounding: { ...c.rounding, advanced: id === "slope" || id === "flow" ? c.rounding.advanced : c.rounding.basic },
+});
+
 export default function StairsCalculator() {
-  const [cfg, change, history] = useHistory(() => ({ ...START, mode: remembered(MODE_KEY) === "advanced" ? "advanced" : "basic" }));
+  const [saved, change, history] = useHistory(() => ({ ...START, mode: remembered(MODE_KEY) === "advanced" ? "advanced" : "basic" }));
+  // A solution under the pointer is drawn before it is chosen
+  const [trial, setTrial] = useState(null);
+  const cfg = useMemo(() => (trial ? { ...saved, ...trial(saved) } : saved), [saved, trial]);
   const advanced = cfg.mode === "advanced";
-  const [showRules, setShowRules] = useState(false);
   const [highlight, setHighlight] = useState(null);
   // Drawings
   const [tab, setTab] = useState("section");
   const [selected, setSelected] = useState(null); // { id, tool }: the piece being changed on the drawing
-  const [openRow, setOpenRow] = useState(null); // the detail open on the left; one thing is open at a time
+  const [openGroup, setOpenGroup] = useState(null); // in the list of settings, one at a time
+  const [pulse, setPulse] = useState(null); // { id, n }: the setting something just pointed to
+  const [spot, setSpot] = useState(null); // "bottom" | "top" | "width": edited right on a drawing
   const [hintSeen, setHintSeen] = useState(() => remembered("stairs-landing-tapped") === "1");
   // Export
   const [include, setInclude] = useState("both");
   const [scale, setScale] = useState(50);
   const [units, setUnits] = useState("m");
 
-  const { height, distance, steps } = cfg;
-  const rules = useMemo(() => ({ ...cfg.rules, roundTo: cfg.rounding[cfg.mode] }), [cfg.rules, cfg.rounding, cfg.mode]);
-  const detail = useMemo(() => {
-    const both = { ...PLAIN, repeat: cfg.repeat, overrides: cfg.overrides, fill: cfg.fill, turns: cfg.turns, width: cfg.width };
-    if (!advanced) return both;
-    return {
-      ...both,
-      flightSteps: cfg.flightSteps,
-      topTread: cfg.topTreadOn ? cfg.topTread : 0,
-      slope: cfg.slopeOn ? cfg.slope : 0,
-      flow: cfg.flow,
-      flows: cfg.flows,
-      startLength: cfg.startLength,
-      endLength: cfg.endLength,
-    };
-  }, [cfg, advanced]);
+  const { distance, steps } = cfg;
+  const fixedRiser = fixedRiserOf(cfg);
+  const rules = useMemo(() => rulesOf(cfg), [cfg]);
+  const detail = useMemo(() => detailOf(cfg), [cfg]);
   const minHeadroom = rules.minHeadroom ?? DEFAULT_HEADROOM;
-  const heightCm = num(height) != null ? num(height) * 100 : null;
+  const asking = num(cfg.height) != null ? num(cfg.height) * 100 : null;
+  const tooTall = asking != null && asking > TALLEST;
+  const siteCm = tooTall ? null : asking; // from the bottom level to the top one
+  const siteBase = bottomOf(cfg) * 100;
   const availableRunCm = num(distance) != null ? num(distance) * 100 : null;
   const stepCount = num(steps) != null ? Math.round(num(steps)) : null;
+  const { holding } = history;
+
+  // What the steps have to climb: all of it, or the most they can when a path takes the rest
+  const heightCm = useMemo(() => {
+    if (!cfg.rest || siteCm == null) return siteCm;
+    const site = { heightCm: siteCm, steps: stepCount, availableRunCm };
+    if (generateOptions(site, rules, detail).options.some((o) => Math.abs(o.heightDiff) < 1 - 1e-6)) return siteCm;
+    const pinned = cfg.picked?.steps;
+    return (pinned && stepCount == null ? nearHeights({ ...site, steps: pinned }, rules, detail).below : null) ?? nearHeights(site, rules, detail).below ?? siteCm;
+  }, [cfg.rest, cfg.picked, siteCm, stepCount, availableRunCm, rules, detail]);
   const asked = useMemo(() => ({ heightCm, steps: stepCount, availableRunCm }), [heightCm, stepCount, availableRunCm]);
 
   const { options, error } = useMemo(() => (heightCm == null && stepCount == null ? { options: [], error: null } : generateOptions(asked, rules, detail)), [asked, heightCm, stepCount, rules, detail]);
   // Every step count that works for this height, ignoring the other fields — drives the hints.
   const free = useMemo(() => (heightCm == null ? [] : generateOptions({ heightCm }, rules, detail).options), [heightCm, rules, detail]);
-  const { holding } = history;
-
   const byRiser = heightCm == null; // the options walk risers when the height is open
   // When nothing follows the rules, or the step count in hand stops working halfway through a drag,
   // the closest stair is drawn anyway (with a note), so the drawing never goes away.
@@ -219,7 +271,9 @@ export default function StairsCalculator() {
   const lastStair = useRef(null);
   const isPicked = (o) => cfg.picked != null && (byRiser ? o.riser === cfg.picked.riser : o.steps === cfg.picked.steps);
   const live = near ?? options.find(isPicked) ?? bestOption(options);
-  const base = live ?? (heightCm != null || stepCount != null ? lastStair.current : null);
+  // typing a level passes through ones that make no sense: the drawing waits for the next one
+  const typing = heightCm != null || stepCount != null || (!waitsForBottom(cfg) && (cfg.top !== "" || cfg.height !== ""));
+  const base = live ?? (typing ? lastStair.current : null);
   const stale = base != null && live == null;
   const choices = near ? [...options, near].sort((a, b) => a.steps - b.steps) : options.length > 0 ? options : base ? [base] : [];
   const range = base ? treadRange(base.riser, rules) : null;
@@ -234,15 +288,18 @@ export default function StairsCalculator() {
 
   useEffect(() => {
     if (live) lastStair.current = stair;
-    else if (heightCm == null && stepCount == null) lastStair.current = null;
-  }, [live, stair, heightCm, stepCount]);
+    else if (!typing) lastStair.current = null;
+  }, [live, stair, typing]);
 
   const startHeading = cfg.flip ? 2 : 0;
-  const drawingOpts = { startHeading, baseLevel: cfg.baseLevel, scale };
+  // the part of the height a path takes, and the level the stair itself starts from
+  const left = stair && !stale && cfg.rest && siteCm != null && heightCm !== siteCm ? Math.max(0, siteCm - stair.rise) : 0;
+  const stairBase = siteBase + (cfg.rest === "bottom" ? left : 0);
+  const drawingOpts = { startHeading, baseLevel: stairBase, scale };
   const drawing = useMemo(
     () => (stair ? buildStairDrawing(stair, { ...drawingOpts, units: "m" }) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [stair, startHeading, cfg.baseLevel, scale]
+    [stair, startHeading, stairBase, scale]
   );
   const crossings = useMemo(() => (drawing ? findCrossings(drawing.pieces, { minHeadroom }) : []), [drawing, minHeadroom]);
 
@@ -250,10 +307,7 @@ export default function StairsCalculator() {
   // A change made on the drawing keeps the step count on screen, so the stair doesn't re-pick itself
   const keep = () => (base && cfg.picked == null ? { picked: byRiser ? { riser: base.riser } : { steps: base.steps } } : {});
   const setRule = (name, value) => (name === "roundTo" ? change((c) => ({ rounding: { ...c.rounding, [c.mode]: value } })) : change((c) => ({ rules: { ...c.rules, [name]: value } }), { merge: name }));
-  const setRuleNum = (name) => (e) => {
-    const v = parseFloat(e.target.value);
-    if (Number.isFinite(v) && v > 0) setRule(name, v);
-  };
+  const type = (f, merge) => (v) => change((c) => ({ ...f(c, String(v)), picked: null, tread: null }), { merge });
   const setMode = (mode) => {
     change({ mode, picked: null, tread: null });
     setSelected(null);
@@ -272,22 +326,66 @@ export default function StairsCalculator() {
     change((c) => ({ flip: !c.flip, turns: c.turns.map((t) => MIRROR[t] ?? t), flow: c.flow === 180 ? 180 : -c.flow || 0, flows: mapFlows(c.flows, (a) => (a === 180 ? 180 : -a || 0)) }));
   const nudgeTread = (dir) => change({ tread: Math.max(range.step, stair.tread + dir * range.step), ...keep() }, { merge: "tread" });
   const clear = () => {
-    change({ ...START, mode: cfg.mode, rules: cfg.rules, rounding: cfg.rounding, width: cfg.width, flip: cfg.flip, baseLevel: cfg.baseLevel });
+    change({ ...START, mode: cfg.mode, rules: cfg.rules, rounding: cfg.rounding, width: cfg.width, flip: cfg.flip });
     setSelected(null);
+    setSpot(null);
   };
 
   const select = (id, tool = "length") => {
     setSelected(id == null ? null : { id, tool });
-    if (id != null) setOpenRow(null);
+    if (id != null) setSpot(null);
+    // the list shows where this piece's settings are; on a phone it is above the drawing and would push it
+    if (id != null && onDesk()) setOpenGroup(groupOfPiece(id));
     if (id != null && !hintSeen) {
       setHintSeen(true);
       remember("stairs-landing-tapped", "1");
     }
   };
+  // ---- Getting to a setting: from the list to a piece, and from a drawing to the list ----
+  const drawingRef = useRef(null);
+  const point = (id) => setPulse((p) => ({ id, n: (p?.n ?? 0) + 1 }));
+  const goTo = (id) => {
+    const to = settingOf(id);
+    point(id);
+    if (to.at !== "top") {
+      setOpenGroup(to.group);
+      return;
+    }
+    const field = document.getElementById(`set-${id}`);
+    field?.focus({ preventScroll: true });
+    field?.select?.();
+    field?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  };
+  const jump = (pieceId, tool) => {
+    if (tab === "3d" || tool === "turn" || tool === "flow") setTab("plan");
+    select(pieceId, tool === "steps" ? "length" : tool);
+    if (!onDesk()) drawingRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+  };
+  const goAdvanced = (id) => {
+    change((c) => ({ ...advancedWith(c, id), ...keep() }));
+    remember(MODE_KEY, "advanced");
+    point(id);
+  };
+  // A level or the width, changed where it is written
+  const spots = {
+    open: spot,
+    onOpen: (id) => {
+      setSelected(null);
+      setSpot(id);
+      point(id);
+    },
+    onClose: () => setSpot(null),
+    bottom: { name: "Bottom level", short: left > 0 && cfg.rest === "bottom" ? "Starts" : "Bottom", value: siteBase, note: left > 0 && cfg.rest === "bottom" ? `The stair starts ${(left / 100).toFixed(2)} m higher, after the path.` : null, onChange: type(setBottom, "bottom") },
+    top: { name: "Top level", short: left > 0 && cfg.rest === "top" ? "Ends" : "Top", value: siteBase + (siteCm ?? stair?.rise ?? 0), note: left > 0 && cfg.rest === "top" ? `The stair ends ${(left / 100).toFixed(2)} m lower, before the path.` : null, onChange: type(setTop, "top") },
+  };
+
   const selPiece = selected && drawing ? (drawing.pieces.find((p) => p.id === selected.id) ?? null) : null;
   useEffect(() => {
     const onKey = (e) => {
-      if (e.key === "Escape") setSelected(null);
+      if (e.key === "Escape") {
+        setSelected(null);
+        setSpot(null);
+      }
       const typing = /^(INPUT|TEXTAREA)$/.test(e.target?.tagName ?? "") && e.target.type !== "range";
       if (!typing && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
         e.preventDefault();
@@ -298,6 +396,10 @@ export default function StairsCalculator() {
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /** The shared landing length. Setting it stops the stretching. */
+  const setLandings = (cm) => change((c) => ({ fill: false, rules: { ...c.rules, landingLength: cm }, ...keep() }), { merge: "landings" });
+  const setEnd = (key, cm) => change({ [key === "start" ? "startLength" : "endLength"]: cm ?? NEW_END, ...keep() }, { merge: `end-${key}` });
 
   // ---- What the piece in hand can change ----
   const filling = cfg.fill && availableRunCm != null;
@@ -382,6 +484,8 @@ export default function StairsCalculator() {
     landing: selPiece?.kind === "landing" ? landingEdit(selPiece) : null,
     flight: selPiece?.kind === "flight" ? flightEdit(selPiece) : null,
     canPickFlight: advanced,
+    goTo,
+    spots,
     // landings can be added where there is none
     addEnds: advanced,
     onAddEnd: (key) => {
@@ -402,9 +506,14 @@ export default function StairsCalculator() {
 
   // ---- Field hints ----
   let heightHint = null;
-  if (heightCm == null && stepCount != null) {
-    heightHint = `${fmtM(stepCount * rules.minRiser)}–${fmtM(stepCount * rules.maxRiser)} m`;
-  }
+  let heightFix = null;
+  if (tooTall) {
+    heightHint = "Over 30 m";
+    heightFix = { label: "as top", apply: () => change((c) => ({ ...setTop(c, c.height), picked: null, tread: null })) };
+  } else if (heightCm == null && stepCount != null) heightHint = `${fmtM(stepCount * rules.minRiser)}–${fmtM(stepCount * rules.maxRiser)}`;
+  const lowTop = topIsLow(cfg);
+  const wantsBottom = waitsForBottom(cfg);
+  const badRiser = cfg.riser !== "" && fixedRiser == null;
 
   let stepsHint = null;
   let stepsFix = null;
@@ -436,16 +545,45 @@ export default function StairsCalculator() {
 
   // ---- Notes: only what needs attention, each with a way to fix it ----
   const issues = [];
-  const setHeight = (cm) => change({ height: fmtM(cm), picked: null, tread: null });
-  const heightAction = (dir, cm) => ({ label: `${dir < 0 ? "↓" : "↑"} ${fmtM(cm)} m`, title: `${dir < 0 ? "Round down" : "Round up"}: ${fmtM(cm)} m high`, apply: () => setHeight(cm) });
+  // One height instead of the one asked. The top level moves with it.
+  const heightTo = (cm) => (c) => ({ ...setHeight(c, fmtM(cm)), picked: null, tread: null });
+  const heightAction = (dir, cm) => ({ label: `${dir < 0 ? "↓" : "↑"} ${fmtM(cm)} m`, title: `${dir < 0 ? "Round down" : "Round up"}: ${fmtM(cm)} m high${cfg.bottom !== "" ? `, top level ${((siteBase + cm) / 100).toFixed(2)}` : ""}`, trial: heightTo(cm), apply: () => change(heightTo(cm)) });
+  // Ways to keep both levels: the landings take the difference, or a path does
+  const closing = (below) => {
+    if (holding || heightCm == null) return [];
+    const sloped = (c) => (c.mode === "advanced" ? { slopeOn: true } : advancedWith(c, "slope"));
+    const plain = { ...cfg, ...sloped(cfg) };
+    const gap = closeGap(asked, rulesOf(plain), detailOf(plain));
+    const actions = [];
+    if (gap) {
+      const patch = (c) => ({ ...sloped(c), slope: gap.slope, fill: false, rules: { ...c.rules, landingLength: gap.length }, picked: { steps: gap.steps }, tread: null });
+      actions.push({
+        strong: true,
+        label: `Landings ${fmtM2(gap.length)} m at ${gap.slope}%`,
+        title: `Keeps both levels: ${gap.steps} steps, landings ${fmtM2(gap.length)} m long that slope ${gap.slope}%`,
+        trial: patch,
+        apply: () => {
+          change(patch);
+          remember(MODE_KEY, "advanced");
+        },
+      });
+    }
+    if (below != null && siteCm != null && below < siteCm) {
+      const patch = () => ({ rest: "bottom", picked: null, tread: null });
+      actions.push({ strong: true, label: `Leave ${fmtM((siteCm - below))} m to the path`, title: `The stair climbs ${fmtM(below)} m, and a path before or after it takes the rest`, trial: patch, apply: () => change(patch) });
+    }
+    return actions;
+  };
   if (error || near) {
     const of = (kind) => fixes.filter((f) => f.kind === kind);
     const wide = (c) => ({ ...c.rules, ...WIDE_RANGE });
     const groups = [
+      { label: "Keep the levels", actions: closing(of("height").find((f) => f.dir < 0)?.value) },
       { label: "Height", actions: of("height").map((f) => heightAction(f.dir, f.value)) },
       {
         label: "Riser",
-        actions: [
+        // a riser that was typed is not up for discussion
+        actions: fixedRiser != null ? [] : [
           ...of("riser").map((f) => ({ label: `${fmtCm(f.value)} cm`, title: `Keep the height and allow ${fmtCm(f.value)} cm risers`, apply: () => change((c) => ({ rules: { ...c.rules, [f.dir < 0 ? "minRiser" : "maxRiser"]: f.value }, picked: null })) })),
           ...of("wide").map(() => ({ label: `${WIDE_RANGE.minRiser}–${WIDE_RANGE.maxRiser} cm`, apply: () => change((c) => ({ rules: wide(c) })) })),
         ],
@@ -459,12 +597,12 @@ export default function StairsCalculator() {
         actions: [
           ...of("repeat").map(() => ({ label: "Auto", title: "Let the flights differ", apply: () => setRepeat(null) })),
           ...of("even").map(() => ({ label: "Allow even", apply: () => setRule("oddOnly", false) })),
-          ...of("wide-even").map(() => ({ label: `Allow even, risers ${WIDE_RANGE.minRiser}–${WIDE_RANGE.maxRiser}`, apply: () => change((c) => ({ rules: { ...wide(c), oddOnly: false } })) })),
+          ...(fixedRiser != null ? [] : of("wide-even")).map(() => ({ label: `Allow even, risers ${WIDE_RANGE.minRiser}–${WIDE_RANGE.maxRiser}`, apply: () => change((c) => ({ rules: { ...wide(c), oddOnly: false } })) })),
         ],
       },
     ];
     const limits = rules.minRiser === rules.maxRiser ? `${fmtCm(rules.minRiser)}` : `${fmtCm(rules.minRiser)}–${fmtCm(rules.maxRiser)}`;
-    const text = near ? `${fmtM(heightCm)} m needs a ${fmtCm(near.riser)} cm riser. The rules say ${limits}.` : error;
+    const text = near && fixedRiser != null ? `${fmtM(heightCm)} m doesn't divide into ${fmtCm(fixedRiser)} cm steps${cfg.repeat ? `, ${cfg.repeat} to a flight` : ""}.` : near ? `${fmtM(heightCm)} m needs a ${fmtCm(near.riser)} cm riser. Your limits are ${limits}.` : error;
     issues.push({ text, groups });
   }
   if (stair && !stale) {
@@ -477,8 +615,8 @@ export default function StairsCalculator() {
       const fitting = bestOption(options.filter((o) => o.fits && o.key !== base.key));
       if (fitting) actions.push({ label: stepsLabel(fitting), apply: () => pick(fitting) });
       const needed = fmtM2(Math.ceil(stair.run));
-      actions.push({ label: `Run ${needed} m`, apply: () => change({ distance: needed }) });
-      issues.push({ text: `${fmtM2(stair.overBy)} m longer than the run limit.`, actions });
+      actions.push({ label: `Allow ${needed} m`, apply: () => change({ distance: needed }) });
+      issues.push({ text: `${fmtM2(stair.overBy)} m longer than the max length.`, actions });
     }
     if (!stair.treadOk) {
       issues.push({
@@ -509,12 +647,13 @@ export default function StairsCalculator() {
       const actions = [];
       const exact = bestOption(options.filter((o) => Math.abs(o.heightDiff) < 1 && o.fits));
       if (exact) actions.push({ label: stepsLabel(exact), apply: () => pick(exact) });
-      const finer = ROUNDING.find((r) => r.value < rules.roundTo);
+      const finer = fixedRiser == null && ROUNDING.find((r) => r.value < rules.roundTo);
       if (finer) actions.push({ label: `Round to ${finer.label}`, apply: () => setRule("roundTo", finer.value) });
       // the nearest heights that come out exactly, one on each side
       const { below, above } = holding ? {} : nearHeights({ heightCm, steps: stepCount, availableRunCm }, rules, detail);
       const heights = [below != null && heightAction(-1, below), above != null && heightAction(1, above)].filter(Boolean);
-      issues.push({ text: `Climbs ${fmtM(stair.rise)} m — ${diff} than asked.`, groups: [{ label: "Height", actions: heights }, { actions }] });
+      const which = fixedRiser != null ? `${stair.steps} steps of ${fmtCm(fixedRiser)} cm climb` : "Climbs"; // a typed riser explains itself
+      issues.push({ text: `${which} ${fmtM(stair.rise)} m, ${diff} than asked.`, groups: [{ label: "Keep the levels", actions: closing(below) }, { label: "Height", actions: heights }, { actions }] });
     }
     const low = crossings.find((c) => !c.ok);
     if (low) {
@@ -534,11 +673,24 @@ export default function StairsCalculator() {
   const index = choices.indexOf(base);
   const recommended = bestOption(options);
   const odd = near != null; // the riser on show is outside the rules
-  const canFill = availableRunCm != null && stair != null && stair.landings > 0;
-  const repeats = [null, 3, 5, ...(cfg.repeat && ![3, 5].includes(cfg.repeat) ? [cfg.repeat] : [])];
-  const mixed = advanced && Object.keys(cfg.flightSteps).length > 0;
+  const canStretch = availableRunCm != null && stair != null && stair.landings > 0;
+  const settings = {
+    set: (patch, merge) => change({ ...keep(), ...patch }, { merge }),
+    setRule,
+    setRules: (f) => change((c) => ({ rules: f(c.rules) })),
+    setTread: (v) => change({ tread: v == null ? null : Math.max(range.step, v), ...keep() }, { merge: "tread" }),
+    setRepeat,
+    setLandings,
+    setEnd,
+    goAdvanced,
+    jump,
+    flip: flipDirection,
+    headroom: minHeadroom,
+  };
+  // what is left of the length for the path, and how steep that makes it
+  const pathRun = left > 0 && availableRunCm != null ? availableRunCm - stair.run : 0;
 
-  const notes = (wide) => <StairsNotes issues={issues} busy={holding} wide={wide} />;
+  const notes = (wide) => <StairsNotes issues={issues} busy={holding || trial != null} wide={wide} onTry={(f) => setTrial(() => f)} />;
 
   return (
     <MotionConfig reducedMotion="user">
@@ -547,106 +699,32 @@ export default function StairsCalculator() {
         {/* ---------- Left: what you ask for, and what you get ---------- */}
         <div className="grid gap-3 [&>*]:min-w-0 lg:sticky lg:top-4">
           <div className="flex items-center gap-2">
-            <h2 className="flex-1 whitespace-nowrap text-lg md:text-xl font-black text-lime-900 uppercase tracking-tight">Stair builder</h2>
+            <h2 className="sr-only">Stair builder</h2>
+            <div className="flex-1">
+              <ModeSwitch mode={cfg.mode} onMode={setMode} />
+            </div>
             <button type="button" onClick={history.undo} disabled={!history.canUndo} aria-label="Undo" title="Undo (Ctrl+Z)" className={`${ghostBtn} disabled:opacity-40`}>
               <Undo2 className="w-4 h-4" strokeWidth={3} />
-            </button>
-            <button type="button" onClick={() => setShowRules((v) => !v)} aria-expanded={showRules} className={ghostBtn} title="Rules" aria-label="Rules">
-              <SlidersHorizontal className="w-4 h-4" strokeWidth={3} />
-              <span className="hidden sm:inline">Rules</span>
             </button>
             <button type="button" onClick={clear} className={ghostBtn} title="Clear the inputs" aria-label="Clear">
               <RotateCcw className="w-4 h-4" strokeWidth={3} />
             </button>
           </div>
 
-          <ModeSwitch mode={cfg.mode} onMode={setMode} />
-
-          <AnimatePresence initial={false}>
-            {showRules && (
-              <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
-                <div className="bg-lime-100 border-4 border-black p-3 grid grid-cols-2 gap-x-3 gap-y-1">
-                  <div className="col-span-2 mb-2 flex items-center justify-between gap-2">
-                    <span className={labelClass}>Round riser</span>
-                    <div className="flex border-2 border-black">
-                      {ROUNDING.map((r) => (
-                        <button
-                          key={r.value}
-                          onClick={() => setRule("roundTo", r.value)}
-                          aria-pressed={rules.roundTo === r.value}
-                          className={`px-2 h-8 font-black uppercase text-xs border-r-2 last:border-r-0 border-black ${
-                            rules.roundTo === r.value ? "bg-lime-900 text-lime-100" : "bg-white hover:bg-lime-100 text-black"
-                          }`}
-                        >
-                          {r.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <Field label="Riser min" unit="cm" step="0.5" value={rules.minRiser} onChange={setRuleNum("minRiser")} />
-                  <Field label="Riser max" unit="cm" step="0.5" value={rules.maxRiser} onChange={setRuleNum("maxRiser")} />
-                  <Field label="Tread min" unit="cm" step="1" value={rules.minTread} onChange={setRuleNum("minTread")} />
-                  <Field label="Tread max" unit="cm" step="1" value={rules.maxTread} onChange={setRuleNum("maxTread")} />
-                  <Field label="Climb per flight" unit="cm" step="5" value={rules.maxFlightRise} onChange={setRuleNum("maxFlightRise")} />
-                  <Field label="Headroom" unit="cm" step="5" value={minHeadroom} onChange={setRuleNum("minHeadroom")} />
-                  <label className={`${labelClass} col-span-2 mb-2 flex items-center gap-2 cursor-pointer`}>
-                    <input type="checkbox" checked={rules.oddOnly} onChange={(e) => setRule("oddOnly", e.target.checked)} className="w-5 h-5 accent-lime-700" />
-                    Odd steps in each flight
-                  </label>
-                  <div className="col-span-2 flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-lime-800">
-                      2 risers + tread = {rules.comfortMin}–{rules.comfortMax} cm
-                    </span>
-                    <span className="flex gap-3">
-                      <button onClick={() => change((c) => ({ rules: { ...c.rules, ...WIDE_RANGE } }))} title={`Risers ${WIDE_RANGE.minRiser}–${WIDE_RANGE.maxRiser} cm, treads from ${WIDE_RANGE.minTread} cm`} className="text-xs font-black uppercase underline text-lime-900">
-                        Wide range
-                      </button>
-                      <button onClick={() => change({ rules: DEFAULT_RULES, rounding: START.rounding })} className="text-xs font-black uppercase underline text-lime-900">
-                        Reset
-                      </button>
-                    </span>
-                  </div>
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          <div className="grid grid-cols-3 gap-3">
-            <Field label="Height" unit="m" term="rise" onHighlight={setHighlight} step="0.01" placeholder="1.20" value={height} onChange={(e) => change({ height: e.target.value, picked: null, tread: null }, { merge: "height" })} hint={heightHint} />
-            <Field id="stairs-run" label={filling ? "Run" : "Run limit"} unit="m" term="run" onHighlight={setHighlight} step="0.01" placeholder="—" value={distance} onChange={(e) => change({ distance: e.target.value }, { merge: "distance" })} hint={runHint} fix={runFix} bad={runBad} />
-            <Field label="Steps" term="steps" onHighlight={setHighlight} step="1" placeholder="Auto" value={steps} onChange={(e) => change({ steps: e.target.value, picked: null, tread: null }, { merge: "steps" })} hint={stepsHint} fix={stepsFix} bad={stepsBad} />
-          </div>
-
-          <div className="flex items-center gap-3">
-            <span className={labelClass}>
-              Flights
-              <Term id="flights" onHighlight={setHighlight} />
-            </span>
-            <div role="radiogroup" aria-label="Steps in every flight" className="flex flex-1 border-4 border-black bg-white">
-              {repeats.map((n) => {
-                const on = cfg.repeat === n;
-                return (
-                  <button
-                    key={String(n)}
-                    type="button"
-                    role="radio"
-                    aria-checked={on}
-                    onClick={() => setRepeat(n)}
-                    className={`h-8 flex-1 whitespace-nowrap border-r-4 border-black px-1 text-xs font-black uppercase transition-colors duration-200 last:border-r-0 ${on ? "bg-lime-900 text-lime-100" : "text-black hover:bg-lime-100"}`}
-                  >
-                    {n == null ? "Auto" : `${n} steps`}
-                    {on && mixed && "*"}
-                  </button>
-                );
-              })}
-            </div>
+          <div className="grid grid-cols-3 gap-x-3 gap-y-1">
+            <Field setting="bottom" label="Bottom level" unit="m" step="0.01" placeholder="0.00" value={cfg.bottom} onChange={(e) => type(setBottom, "bottom")(e.target.value)} hint={wantsBottom ? "Type this too" : null} bad={wantsBottom} pulse={pulse} />
+            <Field setting="top" label="Top level" unit="m" step="0.01" placeholder="—" value={cfg.top} onChange={(e) => type(setTop, "top")(e.target.value)} hint={lowTop ? "Not above bottom" : null} bad={lowTop} pulse={pulse} />
+            <Field setting="height" label="Height" unit="m" term="rise" onHighlight={setHighlight} step="0.01" placeholder="1.20" value={cfg.height} onChange={(e) => type(setHeight, "height")(e.target.value)} hint={heightHint} fix={heightFix} bad={tooTall} pulse={pulse} />
+            <Field setting="length" label="Max length" unit="m" term="run" onHighlight={setHighlight} step="0.01" placeholder="Any" value={distance} onChange={(e) => change({ distance: e.target.value }, { merge: "distance" })} hint={runHint} fix={runFix} bad={runBad} pulse={pulse} />
+            <Field setting="steps" label="Steps" term="steps" onHighlight={setHighlight} step="1" placeholder="Auto" value={steps} onChange={(e) => change({ steps: e.target.value, picked: null, tread: null }, { merge: "steps" })} hint={stepsHint} fix={stepsFix} bad={stepsBad} pulse={pulse} />
+            <Field setting="riser" label="Riser" unit="cm" term="riser" onHighlight={setHighlight} step="0.5" placeholder="Auto" value={cfg.riser} onChange={(e) => change({ riser: e.target.value, picked: null, tread: null }, { merge: "riser" })} hint={badRiser ? "5 to 25 cm" : "Step height"} bad={badRiser} pulse={pulse} />
           </div>
 
           {!stair && error && notes(false)}
           {!stair && !error && (
             <div className="bg-lime-100 border-4 border-dashed border-black p-6 text-center text-lime-800 font-bold uppercase">
               <MoveUp className="w-8 h-8 mx-auto mb-2" />
-              Enter a height to start
+              {wantsBottom ? "Now the bottom level" : "Enter two levels, or a height"}
             </div>
           )}
 
@@ -655,66 +733,22 @@ export default function StairsCalculator() {
               <div inert={stale ? "" : undefined} className={`bg-lime-900 text-lime-100 border-4 border-black shadow-[6px_6px_0px_#000] ${stale ? "opacity-50" : ""}`}>
                 <div className="grid grid-cols-3 divide-x-4 divide-lime-700 text-center">
                   {[
-                    { label: "Steps", value: stair.steps, unit: "" },
-                    { label: "Riser", value: fmtCm(stair.riser), unit: "cm", warn: odd },
-                    { label: "Tread", value: fmtCm(stair.tread), unit: "cm" },
+                    { id: "steps", label: "Steps", value: stair.steps, unit: "" },
+                    { id: "riser", label: "Riser", value: fmtCm(stair.riser), unit: "cm", warn: odd },
+                    { id: "tread", label: "Tread", value: fmtCm(stair.tread), unit: "cm" },
                   ].map((c) => (
-                    <div key={c.label} className="px-1 py-2.5">
+                    <button key={c.label} type="button" onClick={() => goTo(c.id)} data-goto={c.id} title={`Change the ${c.label.toLowerCase()}`} className="px-1 py-1.5 transition-colors duration-200 hover:bg-lime-800">
                       <div className="text-[11px] font-black uppercase tracking-widest text-lime-300">{c.label}</div>
                       <div className={`whitespace-nowrap font-mono text-2xl font-black leading-none tabular-nums sm:text-3xl ${c.warn ? "text-yellow-300" : ""}`}>
                         <Pop>{c.value}</Pop>
                         {c.unit && <span className="ml-1 text-sm font-bold">{c.unit}</span>}
                       </div>
-                    </div>
+                    </button>
                   ))}
                 </div>
-                <div className="border-t-4 border-lime-700 px-2.5 py-2">
-                  <div className="flex items-center gap-x-4 font-mono text-xs font-bold text-lime-300">
-                    <span title="Rise" className={stair.heightDiff && Math.abs(stair.heightDiff) >= 1 ? "text-yellow-300" : ""}>↑ {fmtM2(stair.rise)} m</span>
-                    <span title="Run">
-                      <span className={stair.fits ? "" : "text-yellow-300"}>→ {fmtM2(stair.run)}</span>
-                      {availableRunCm != null && <span className="text-lime-500"> / {fmtM2(availableRunCm)}</span>} m
-                    </span>
-                    {canFill && (
-                      <button
-                        type="button"
-                        aria-pressed={filling}
-                        onClick={() => change((c) => ({ fill: !c.fill, ...keep() }))}
-                        title="Stretch the landings to fill the whole run"
-                        className="ml-auto flex h-6 items-center gap-1 border-2 border-lime-300 px-1.5 font-sans text-[11px] font-black uppercase text-lime-300 transition-transform hover:bg-lime-800 active:scale-95 aria-pressed:bg-lime-300 aria-pressed:text-lime-950"
-                      >
-                        <motion.span animate={{ scaleX: filling ? 1.3 : 1 }} transition={{ type: "spring", stiffness: 300, damping: 18 }} className="flex">
-                          <UnfoldHorizontal className="h-3.5 w-3.5" strokeWidth={3} />
-                        </motion.span>
-                        Fill
-                      </button>
-                    )}
-                  </div>
-                  {stair.slope > 0 && (
-                    <p className="mt-1 font-mono text-xs font-bold text-lime-300">
-                      {fmtM2(stair.stepsRise)} steps {stair.slopeRise >= 0 ? "+" : "−"} <span className="text-sky-300">{(Math.abs(stair.slopeRise) / 100).toFixed(3)} slope</span>
-                    </p>
-                  )}
-                  {(stair.flights.length > 1 || availableRunCm != null || stair.startLength + stair.endLength > 0) && (
-                    <StairsRunBar
-                      stair={stair}
-                      availableRun={availableRunCm}
-                      highlight={highlight}
-                      onHighlight={setHighlight}
-                      selected={selected?.id ?? null}
-                      canPickFlight={advanced}
-                      onSelect={(id) => {
-                        if (id != null && tab === "3d") setTab("plan");
-                        select(id);
-                      }}
-                    />
-                  )}
-                </div>
-              </div>
-
               {/* always here, so that nothing below it moves when only one count works */}
-              <div className="flex items-center gap-2 border-4 border-black bg-lime-100 p-1.5 shadow-[4px_4px_0px_#000]">
-                <button onClick={() => pick(choices[index - 1])} disabled={index <= 0} aria-label="Previous option" className={`${squareBtn} !h-8 !w-8`}>
+              <div className="flex items-center gap-2 border-t-4 border-lime-700 px-2.5 py-1.5">
+                <button onClick={() => pick(choices[index - 1])} disabled={index <= 0} aria-label="Previous option" className={`${squareBtn} !h-7 !w-7 !border-2 !shadow-none`}>
                   <Minus className="w-4 h-4" strokeWidth={3} />
                 </button>
                 <input
@@ -738,42 +772,78 @@ export default function StairsCalculator() {
                   onChange={(e) => pick(choices[Number(e.target.value)])}
                   aria-label={byRiser ? "Riser height" : "Number of steps"}
                   aria-valuetext={byRiser ? `${fmtCm(base.riser)} cm` : `${base.steps} steps`}
-                  className="flex-1 min-w-0 h-3 accent-lime-800 cursor-pointer disabled:cursor-default disabled:opacity-40"
+                  className="flex-1 min-w-0 h-3 accent-lime-300 cursor-pointer disabled:cursor-default disabled:opacity-40"
                 />
-                <button onClick={() => pick(choices[index + 1])} disabled={index >= choices.length - 1} aria-label="Next option" className={`${squareBtn} !h-8 !w-8`}>
+                <button onClick={() => pick(choices[index + 1])} disabled={index >= choices.length - 1} aria-label="Next option" className={`${squareBtn} !h-7 !w-7 !border-2 !shadow-none`}>
                   <Plus className="w-4 h-4" strokeWidth={3} />
                 </button>
                 <span className="w-[4.5rem] shrink-0 text-right text-xs font-black uppercase leading-tight">
                   {byRiser ? `${fmtCm(base.riser)} cm` : `${base.steps} steps`}
-                  <span className="block whitespace-nowrap text-[10px] font-bold text-lime-700">
-                    {near || stale ? "Off rules" : choices.length < 2 ? "Only option" : base.key === recommended.key ? "Suggested" : `${index + 1} of ${choices.length}`}
+                  <span className="block whitespace-nowrap text-[10px] font-bold text-lime-400">
+                    {near || stale ? "Off limits" : choices.length < 2 ? "Only option" : base.key === recommended.key ? "Suggested" : `${index + 1} of ${choices.length}`}
                   </span>
                 </span>
               </div>
-
-              {advanced && (
-                <StairsAdvanced
-                  topTreadOn={cfg.topTreadOn}
-                  topTread={cfg.topTread}
-                  slopeOn={cfg.slopeOn}
-                  slope={cfg.slope}
-                  onChange={(patch, merge) => change({ ...patch, ...keep() }, { merge })}
-                  onHighlight={setHighlight}
-                  open={openRow}
-                  onOpen={(id) => {
-                    setOpenRow(id);
-                    if (id) setSelected(null);
-                  }}
-                />
-              )}
-
+                <div className="border-t-4 border-lime-700 px-2.5 py-1.5">
+                  <div className="flex items-center gap-x-3 whitespace-nowrap font-mono text-xs font-bold text-lime-300">
+                    <button type="button" onClick={() => goTo("height")} data-goto="height" title="Change the height" className={`hover:underline ${stair.heightDiff && Math.abs(stair.heightDiff) >= 1 ? "text-yellow-300" : ""}`}>
+                      ↑ {fmtM2(stair.rise)} m
+                    </button>
+                    <button type="button" onClick={() => goTo("length")} data-goto="length" title="Change the longest it may be" className="hover:underline">
+                      <span className={stair.fits ? "" : "text-yellow-300"}>→ {fmtM2(stair.run)}</span>
+                      {availableRunCm != null && <span className="text-lime-500"> / {fmtM2(availableRunCm)}</span>} m
+                    </button>
+                    {stair.slope > 0 && (
+                      <span className="ml-auto" title="Steps, and what the slope of the landings adds">
+                        {fmtM2(stair.stepsRise)}
+                        {stair.slopeRise >= 0 ? "+" : "−"}
+                        <span className="text-sky-300">
+                          {(Math.abs(stair.slopeRise) / 100).toFixed(3)}
+                          {availableRunCm == null && " slope"}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                  {(stair.flights.length > 1 || availableRunCm != null || stair.startLength + stair.endLength > 0) && (
+                    <StairsRunBar
+                      stair={stair}
+                      availableRun={availableRunCm}
+                      highlight={highlight}
+                      onHighlight={setHighlight}
+                      selected={selected?.id ?? null}
+                      canPickFlight={advanced}
+                      onSelect={(id) => (id == null ? select(null) : jump(id, "length"))}
+                    />
+                  )}
+                  {left > 0 && (
+                    <button type="button" onClick={() => goTo("path")} data-goto="path" className="mt-1.5 block text-left font-mono text-xs font-bold text-yellow-200 hover:underline">
+                      Path {cfg.rest === "bottom" ? "below" : "above"}: {fmtM(left)} m{pathRun > 1 ? ` over ${fmtM2(pathRun)} m = ${((left / pathRun) * 100).toFixed(1)}%` : ""}
+                    </button>
+                  )}
+                </div>
+              </div>
             </>
           )}
+          <StairsSettings
+            cfg={cfg}
+            stair={stair}
+            rules={rules}
+            open={openGroup}
+            onOpen={(id) => {
+              setOpenGroup(id);
+              setPulse(null);
+            }}
+            pulse={pulse}
+            selected={selected?.id ?? null}
+            canStretch={canStretch}
+            actions={settings}
+            onHighlight={setHighlight}
+          />
         </div>
 
         {/* ---------- Right: the drawings ---------- */}
         {stair && drawing && (
-          <div className="grid gap-3 [&>*]:min-w-0">
+          <div ref={drawingRef} className="grid scroll-mt-2 gap-3 [&>*]:min-w-0">
             <div inert={stale ? "" : undefined} className={`flex flex-wrap items-center gap-2 ${stale ? "opacity-40" : ""}`}>
               <div role="tablist" aria-label="Drawing" className="flex border-4 border-black bg-white shadow-[3px_3px_0px_#000]">
                 {[
@@ -821,9 +891,9 @@ export default function StairsCalculator() {
             <AnimatePresence mode="wait" initial={false}>
               {tab === "section" ? (
                 <motion.div key="section" initial={{ opacity: 0, x: -16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 16 }} transition={{ duration: 0.18 }} className="grid gap-3 [&>*]:min-w-0">
-                  <StairsDiagram stair={stair} availableRun={availableRunCm} highlight={highlight} baseLevel={cfg.baseLevel} unfolded={Boolean(drawing.hasTurns)} flip={cfg.flip} pieces={drawing.pieces} editor={editor} />
+                  <StairsDiagram stair={stair} availableRun={availableRunCm} highlight={highlight} baseLevel={stairBase} unfolded={Boolean(drawing.hasTurns)} flip={cfg.flip} pieces={drawing.pieces} editor={editor} />
                   {/* one step, close up, with the tread you can tune */}
-                  <div className="bg-lime-100 border-4 border-black shadow-[4px_4px_0px_#000] p-3 grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] gap-4 items-center">
+                  <div className="bg-lime-100 border-4 border-black shadow-[4px_4px_0px_#000] px-3 py-1.5 grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] gap-4 items-center">
                     <div className="max-w-xs">
                       <StepDetail riser={stair.riser} tread={stair.tread} highlight={highlight} />
                     </div>
@@ -833,7 +903,9 @@ export default function StairsCalculator() {
                           Riser
                           <Term id="riser" onHighlight={setHighlight} />
                         </span>
-                        <span className="w-20 text-center font-mono text-lg font-black">{fmtCm(stair.riser)} cm</span>
+                        <button type="button" onClick={() => goTo("riser")} data-goto="riser" title="Change the riser" className="w-20 text-center font-mono text-lg font-black underline decoration-dotted underline-offset-4 hover:text-fuchsia-700">
+                          {fmtCm(stair.riser)} cm
+                        </button>
                       </div>
                       <div className="flex items-center gap-2">
                         <span className={labelClass}>
@@ -877,7 +949,6 @@ export default function StairsCalculator() {
                     crossings={crossings}
                     levels={drawing.levels}
                     onWidth={(width) => change({ width, ...keep() }, { merge: "width" })}
-                    onBaseLevel={(baseLevel) => change({ baseLevel })}
                     startHeading={startHeading}
                     highlight={highlight}
                     onHighlight={setHighlight}

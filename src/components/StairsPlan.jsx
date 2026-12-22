@@ -2,7 +2,8 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 import { motion, animate, AnimatePresence } from "framer-motion";
 import { fmtLevel, layoutPieces } from "@/lib/stairPlan";
 import { landingName } from "@/lib/stairProfile";
-import { LandingCard, FlightCard, Floating, MiniStepper, placeCard, useMeasure } from "@/components/StairsLandingCard";
+import { LandingCard, FlightCard, placeCard, useMeasure } from "@/components/StairsLandingCard";
+import { Chip, LevelEdit, WidthEdit, chipWidth } from "@/components/StairsSpots";
 import { FlowArrow, FlowDial, LengthHandle, DIAL_R, GRIP_R, WATER, flowText } from "@/components/StairsHandles";
 
 export { TurnIcon } from "@/components/StairsLandingCard";
@@ -24,10 +25,10 @@ const NARROW = 560; // px: below this the plan turns so the stair climbs up the 
  */
 function useSize() {
   const ref = useRef(null);
-  const [size, setSize] = useState({ w: 600, h: 420 });
+  const [size, setSize] = useState({ w: 600, h: 420, ready: false });
   useLayoutEffect(() => {
     if (!ref.current) return undefined;
-    const ro = new ResizeObserver(([entry]) => setSize({ w: Math.max(240, entry.contentRect.width), h: Math.max(200, entry.contentRect.height) }));
+    const ro = new ResizeObserver(([entry]) => setSize({ w: Math.max(240, entry.contentRect.width), h: Math.max(200, entry.contentRect.height), ready: true }));
     ro.observe(ref.current);
     return () => ro.disconnect();
   }, []);
@@ -114,32 +115,6 @@ const boxOf = (pieces) => ({
 
 const middle = (p) => ({ x: (p.box.minX + p.box.maxX) / 2, y: (p.box.minY + p.box.maxY) / 2 });
 
-const chipWidth = (text) => String(text).length * 6.6 + 12;
-
-/** A white chip with a black border, as used across the app. */
-function Chip({ x, y, children, tone = "white", onClick, label }) {
-  const text = String(children);
-  const w = chipWidth(text) + (onClick ? 12 : 0);
-  const fill = tone === "dark" ? "#1a2e05" : tone === "red" ? RED : "#fff";
-  const ink = tone === "white" ? "#000" : tone === "dark" ? "#bef264" : "#fff";
-  return (
-    <g
-      pointerEvents={onClick ? "all" : "none"}
-      className={onClick ? "cursor-pointer" : undefined}
-      onClick={onClick}
-      role={onClick ? "button" : undefined}
-      aria-label={label}
-    >
-      <rect x={x - w / 2} y={y - 10} width={w} height={20} fill={fill} stroke="#000" strokeWidth="2" />
-      <text x={x - (onClick ? 6 : 0)} y={y + 4} textAnchor="middle" fontSize="11" fontWeight="900" fill={ink} style={{ fontVariantNumeric: "tabular-nums" }}>
-        {text}
-      </text>
-      {/* a tiny pencil: this one can be changed */}
-      {onClick && <path d={`M ${x + w / 2 - 12} ${y + 4} l 6 -6 l 2 2 l -6 6 z`} fill="#000" />}
-    </g>
-  );
-}
-
 /** What a drag is doing, in numbers, beside the handle. */
 function Readout({ x, y, w, water, children }) {
   const text = String(children);
@@ -156,29 +131,6 @@ function Readout({ x, y, w, water, children }) {
   );
 }
 
-/** Base level as a small input on the drawing. */
-function LevelEdit({ x, y, value, onChange, onClose }) {
-  return (
-    <Floating x={x} y={y} label="Level at the bottom" className="flex items-center gap-1 px-2 py-1">
-      <span className="text-[10px] font-black uppercase text-lime-800">Bottom</span>
-      <input
-        autoFocus
-        inputMode="decimal"
-        defaultValue={(value / 100).toFixed(2)}
-        aria-label="Level at the bottom, in metres"
-        onBlur={(e) => {
-          const v = parseFloat(e.target.value);
-          if (Number.isFinite(v)) onChange(Math.round(v * 100));
-          onClose();
-        }}
-        onKeyDown={(e) => (e.key === "Enter" || e.key === "Escape") && e.currentTarget.blur()}
-        className="w-16 border-2 border-black bg-white px-1 font-mono text-sm font-black outline-none"
-      />
-      <span className="text-xs font-black text-lime-700">m</span>
-    </Floating>
-  );
-}
-
 /**
  * The stair from above, in the app's own style. Tap a landing for a small card beside it (turns
  * and length); tap the width or the bottom level to change them right there. While a turn is
@@ -186,19 +138,17 @@ function LevelEdit({ x, y, value, onChange, onClose }) {
  * into place under a view that only moves when it has to. On a phone the plan turns so the stair
  * climbs up the screen.
  */
-export default function StairsPlan({ stair, rebuild, pieces, crossings, levels, onWidth, onBaseLevel, startHeading = 0, highlight, onHighlight, editor, footprint, showHint, minHeadroom }) {
+export default function StairsPlan({ stair, rebuild, pieces, crossings, levels, onWidth, startHeading = 0, highlight, onHighlight, editor, footprint, showHint, minHeadroom }) {
   const { width } = stair;
-  const { piece: sel, tool, landing, flight: flightEdit, select } = editor;
-  const [ref, { w, h: height }] = useSize();
+  const { piece: sel, tool, landing, flight: flightEdit, select, spots } = editor;
+  const [ref, { w, h: height, ready }] = useSize();
   const [preview, setPreview] = useState(null); // turn hovered in the card
-  const [editing, setEditing] = useState(null); // "width" | "base"
   const [held, setHeld] = useState(null); // what a drag keeps still: { id, inner, at }
   const side = useRef(null);
   const selId = sel?.id ?? null;
   useEffect(() => {
     setPreview(null);
     side.current = null;
-    if (selId != null) setEditing(null);
   }, [selId]);
 
   const flip = startHeading === 2;
@@ -225,11 +175,14 @@ export default function StairsPlan({ stair, rebuild, pieces, crossings, levels, 
   const addStart = editor.addEnds && stair.startLength === 0;
   const addEnd = editor.addEnds && stair.endLength === 0;
   const g0 = addStart ? GHOST + 4 : 0;
-  if (u0.x > 0.5) pads.l = 140 + g0;
-  else if (u0.x < -0.5) pads.r = 140 + g0;
+  if (u0.x > 0.5) pads.l = 146 + g0;
+  else if (u0.x < -0.5) pads.r = 146 + g0;
   else if (u0.y < -0.5) pads.b = 96 + g0;
   else pads.t = 96 + g0;
   const headDir = sdir(pieces[pieces.length - 1].h);
+  if (headDir.x > 0.5) pads.r = Math.max(pads.r, 94);
+  else if (headDir.x < -0.5) pads.l = Math.max(pads.l, 94);
+  else if (headDir.y < -0.5) pads.t = Math.max(pads.t, 56);
   if (addEnd) {
     if (headDir.x > 0.5) pads.r += GHOST;
     else if (headDir.x < -0.5) pads.l += GHOST;
@@ -380,29 +333,28 @@ export default function StairsPlan({ stair, rebuild, pieces, crossings, levels, 
   const nrm = { x: -u0.y, y: u0.x };
   const bc = { x: o.x - u0.x * (16 + g0), y: o.y - u0.y * (16 + g0) }; // the width bracket, just behind the start
   const widthLabel = horizontal ? { x: o.x - u0.x * (40 + g0), y: o.y } : { x: o.x, y: o.y - u0.y * (32 + g0) };
-  const startChip = horizontal ? { x: o.x - u0.x * (100 + g0), y: o.y } : { x: o.x, y: o.y - u0.y * (62 + g0) };
-  const topChip = Math.abs(dEnd.x) > 0.5 ? { x: past.x + dEnd.x * (14 + chipWidth(fmtLevel(levels.top)) / 2), y: past.y } : { x: past.x, y: past.y + dEnd.y * 22 };
+  const startChip = horizontal ? { x: o.x - u0.x * (106 + g0), y: o.y } : { x: o.x, y: o.y - u0.y * (68 + g0) };
+  const topChip = Math.abs(dEnd.x) > 0.5 ? { x: past.x + dEnd.x * (14 + chipWidth(fmtLevel(levels.top), true) / 2), y: past.y } : { x: past.x, y: past.y + dEnd.y * 22 };
   const clampX = (x, cw) => Math.max(cw / 2 + 3, Math.min(w - cw / 2 - 3, x));
-  const clampY = (y) => Math.max(13, Math.min(height - 13, y));
+  const clampY = (y, top = 13) => Math.max(top, Math.min(height - 13, y));
 
   const placed = [];
   const fits = (x, y, cw) => !placed.some((q) => Math.abs(q.x - x) < (q.w + cw) / 2 + 2 && Math.abs(q.y - y) < 22);
   const chips = [];
   const put = (chip, must) => {
-    const cw = chipWidth(chip.text) + (chip.onClick ? 12 : 0);
+    const cw = chipWidth(chip.text, Boolean(chip.onClick));
     const x = clampX(chip.x, cw);
-    const y = clampY(chip.y);
+    const y = clampY(chip.y, chip.name ? 26 : 13);
     if (!must && !fits(x, y, cw)) return;
     placed.push({ x, y, w: cw });
     chips.push({ ...chip, x, y });
   };
-  const editBase = (e) => {
+  const editSpot = (id) => (e) => {
     e.stopPropagation();
-    select(null);
-    setEditing("base");
+    spots.onOpen(id);
   };
-  put({ key: "bottom", ...startChip, text: fmtLevel(levels.base), onClick: editBase, label: "Change the level at the bottom" }, true);
-  put({ key: "top", ...topChip, text: fmtLevel(levels.top) }, true);
+  put({ key: "bottom", ...startChip, name: spots.bottom.short, text: fmtLevel(levels.base), onClick: editSpot("bottom"), label: `Change the ${spots.bottom.name.toLowerCase()}` }, true);
+  put({ key: "top", ...topChip, name: spots.top.short, text: fmtLevel(levels.top), onClick: editSpot("top"), label: `Change the ${spots.top.name.toLowerCase()}` }, true);
   crossings.forEach((x) => {
     const bx = sbox(x.region);
     const cx = (bx.x0 + bx.x1) / 2;
@@ -507,7 +459,7 @@ export default function StairsPlan({ stair, rebuild, pieces, crossings, levels, 
 
   const docked = card && card.x == null;
   let cardEl = null;
-  if (sel && landing)
+  if (ready && sel && landing)
     cardEl = (
       <LandingCard
         key={`card-${sel.id}`}
@@ -526,13 +478,13 @@ export default function StairsPlan({ stair, rebuild, pieces, crossings, levels, 
         onClose={() => select(null)}
       />
     );
-  else if (sel && flightEdit)
+  else if (ready && sel && flightEdit)
     cardEl = <FlightCard key={`card-${sel.id}`} ref={cardRef} x={card.x} y={card.y} title={`Flight ${sel.key + 1}`} level={`${fmtLevel(levels.base + sel.z0)} → ${fmtLevel(levels.base + sel.z1)}`} edit={flightEdit} onClose={() => select(null)} />;
 
   // the small editors open beside what they change, off the stair
   const pieceObstacles = pieces.map((p) => ({ ...sbox(p.box), weight: 2 }));
   const editAt = (at, size) => {
-    const pl = placeCard({ x0: at.x - 30, x1: at.x + 30, y0: at.y - 10, y1: at.y + 10 }, pieceObstacles, { w, h: height }, size, null, 8);
+    const pl = placeCard({ x0: at.x - 30, x1: at.x + 30, y0: at.y - 24, y1: at.y + 10 }, pieceObstacles, { w, h: height }, size, null, 8);
     return { x: pl.x, y: pl.y };
   };
 
@@ -542,7 +494,7 @@ export default function StairsPlan({ stair, rebuild, pieces, crossings, levels, 
       className="relative w-full min-w-0 bg-lime-50 border-4 border-black shadow-[4px_4px_0px_#000] overflow-hidden"
       onClick={() => {
         if (sel) select(null);
-        setEditing(null);
+        spots.onClose();
       }}
     >
       <div ref={ref} className="h-[480px] sm:h-[440px] w-full">
@@ -686,7 +638,7 @@ export default function StairsPlan({ stair, rebuild, pieces, crossings, levels, 
 
           {/* Width, across the bottom of the first flight: tap to change it */}
           {(() => {
-            const lit = highlight === "width" || editing === "width";
+            const lit = highlight === "width" || spots.open === "width";
             const col = lit ? HL : "#000";
             const a = { x: bc.x + nrm.x * halfW, y: bc.y + nrm.y * halfW };
             const z = { x: bc.x - nrm.x * halfW, y: bc.y - nrm.y * halfW };
@@ -704,11 +656,8 @@ export default function StairsPlan({ stair, rebuild, pieces, crossings, levels, 
                   className="cursor-pointer"
                   role="button"
                   aria-label="Change the stair's width"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    select(null);
-                    setEditing("width");
-                  }}
+                  data-spot="width"
+                  onClick={editSpot("width")}
                   onMouseEnter={() => onHighlight?.("width")}
                   onMouseLeave={() => onHighlight?.(null)}
                 >
@@ -724,7 +673,7 @@ export default function StairsPlan({ stair, rebuild, pieces, crossings, levels, 
 
           {/* Step counts, levels, clearances */}
           {chips.map((ch) => (
-            <Chip key={ch.key} x={ch.x} y={ch.y} tone={ch.tone} onClick={ch.onClick} label={ch.label}>
+            <Chip key={ch.key} x={ch.x} y={ch.y} tone={ch.tone} onClick={ch.onClick} label={ch.label} name={ch.name} id={ch.name && ch.key}>
               {ch.text}
             </Chip>
           ))}
@@ -763,13 +712,9 @@ export default function StairsPlan({ stair, rebuild, pieces, crossings, levels, 
 
       <AnimatePresence>
         {!docked && cardEl}
-        {editing === "width" && (
-          <Floating key="width" {...editAt(widthLabel, { w: 138, h: 44 })} label="Stair width">
-            <MiniStepper label="stair width" cm={width} onChange={onWidth} min={50} />
-          </Floating>
-        )}
-        {editing === "base" && (
-          <LevelEdit key="base" {...editAt(startChip, { w: 150, h: 40 })} value={levels.base} onChange={onBaseLevel} onClose={() => setEditing(null)} />
+        {spots.open === "width" && <WidthEdit key="width" {...editAt(widthLabel, { w: 138, h: 44 })} width={width} onChange={onWidth} />}
+        {(spots.open === "bottom" || spots.open === "top") && (
+          <LevelEdit key={spots.open} {...editAt(spots.open === "top" ? topChip : startChip, { w: 230, h: spots[spots.open].note ? 72 : 44 })} {...spots[spots.open]} onClose={spots.onClose} />
         )}
       </AnimatePresence>
 
@@ -780,8 +725,8 @@ export default function StairsPlan({ stair, rebuild, pieces, crossings, levels, 
       {footprint && (
         <div className="pointer-events-none absolute bottom-2 right-2 border-2 border-black bg-white px-1.5 py-0.5 font-mono text-[10px] font-black">{footprint}</div>
       )}
-      {showHint && !sel && !editing && pieces.some((p) => p.kind === "landing") && (
-        <div className="pointer-events-none absolute top-2 left-2 border-2 border-black bg-white px-1.5 py-0.5 text-[10px] font-black uppercase">{editor.canPickFlight ? "Tap a landing, a flight or a blue arrow" : "Tap a landing"}</div>
+      {showHint && !sel && !spots.open && pieces.some((p) => p.kind === "landing") && (
+        <div className="pointer-events-none absolute top-2 left-2 border-2 border-black bg-white px-1.5 py-0.5 text-[10px] font-black uppercase">{narrow ? "Tap a part" : editor.canPickFlight ? "Tap a landing, a flight or a blue arrow" : "Tap a landing"}</div>
       )}
       {minHeadroom != null && crossings.length > 0 && (
         <div className="pointer-events-none absolute top-2 right-2 border-2 border-black bg-white px-1.5 py-0.5 text-[10px] font-black uppercase">Headroom ≥ {(minHeadroom / 100).toFixed(2)} m</div>

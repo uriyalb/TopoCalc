@@ -52,7 +52,7 @@ export default function StairsRunBar({ stair, availableRun, highlight, onHighlig
             title={`${landingName(s.key)}: ${fmtM2(s.len)} m`}
             className={`relative flex shrink-0 items-center justify-center overflow-hidden border-x-2 border-lime-950 font-mono text-[10px] font-black ${sel ? "bg-white text-black" : lit ? "bg-fuchsia-200 text-black" : "bg-lime-200 text-lime-950 hover:bg-white"}`}
           >
-            {s.len / total > 0.075 && <span className="truncate px-0.5">{fmtM2(s.len)}</span>}
+            {s.len / total > 0.1 && <span className="truncate px-0.5">{fmtM2(s.len)}</span>}
             {s.own && <span className="absolute right-0.5 top-0.5 h-1 w-1 rounded-full bg-current" aria-hidden="true" />}
           </motion.button>
         );
