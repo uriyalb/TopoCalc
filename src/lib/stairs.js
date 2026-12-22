@@ -199,9 +199,11 @@ function pickTread(steps, riser, availableRun, rules, detail) {
 /**
  * The stair of `steps` steps that climbs `height`, landings included. The riser depends on what the
  * landings climb, and they depend on the riser (through the flights and the tread), so go round
- * until it settles and keep the closest.
+ * until it settles and keep the closest. A first guess can be too tall for its flights: the landings
+ * are then read from the nearest riser the rules allow.
  */
 function solve(steps, height, availableRun, rules, detail) {
+  const at = (riser) => buildStair({ steps, riser, tread: pickTread(steps, riser, availableRun, rules, detail), targetHeight: height, availableRun }, rules, detail);
   let slopeRise = 0;
   let best = null;
   const seen = new Set();
@@ -209,13 +211,20 @@ function solve(steps, height, availableRun, rules, detail) {
     const riser = roundStep((height - slopeRise) / steps, rules.roundTo);
     if (riser <= 0 || seen.has(clean(riser))) break;
     seen.add(clean(riser));
-    const tread = pickTread(steps, riser, availableRun, rules, detail);
-    const stair = buildStair({ steps, riser, tread, targetHeight: height, availableRun }, rules, detail);
-    if (!stair) break;
-    if (!best || Math.abs(stair.heightDiff) < Math.abs(best.heightDiff)) best = stair;
-    slopeRise = stair.slopeRise;
+    const stair = at(riser);
+    if (stair && (!best || Math.abs(stair.heightDiff) < Math.abs(best.heightDiff))) best = stair;
+    const next = stair ?? at(Math.min(rules.maxRiser, Math.max(rules.minRiser, riser)));
+    if (!next) break;
+    slopeRise = next.slopeRise;
   }
   return best;
+}
+
+/** Step counts worth trying for a height. Landings climb a little too, so look to each side. */
+function countsFor(heightCm, rules) {
+  const from = Math.max(1, Math.floor((heightCm * 0.8) / rules.maxRiser) - 1);
+  const to = Math.min(400, Math.ceil((heightCm * 1.2) / rules.minRiser) + 1);
+  return Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => from + i);
 }
 
 /**
@@ -229,23 +238,20 @@ export function generateOptions({ heightCm = null, steps = null, availableRunCm 
 
   if (heightCm != null && steps != null) {
     const stair = solve(steps, heightCm, availableRunCm, rules, detail);
-    if (!stair) return { options, error: `${steps} steps can't be split into flights that follow the rules.` };
+    if (!stair) return { options, error: `${steps} steps can't be split into flights within the limits.` };
     if (!inRange(stair.riser)) {
       return { options, error: `${steps} steps over this height gives a ${stair.riser.toFixed(1)} cm riser, outside the allowed ${rules.minRiser}–${rules.maxRiser} cm.` };
     }
     options.push(stair);
   } else if (heightCm != null) {
-    // Landings climb a little themselves, so look a few steps to each side of the plain answer
-    const nMin = Math.max(1, Math.floor((heightCm * 0.8) / rules.maxRiser) - 1);
-    const nMax = Math.ceil((heightCm * 1.2) / rules.minRiser) + 1;
-    for (let n = nMin; n <= nMax && n <= 400; n++) {
+    for (const n of countsFor(heightCm, rules)) {
       const stair = solve(n, heightCm, availableRunCm, rules, detail);
       if (!stair || !inRange(stair.riser)) continue;
       // Rounding must not add or drop what amounts to a whole step.
       if (Math.abs(stair.heightDiff) > stair.riser / 2 + EPS) continue;
       options.push(stair);
     }
-    if (options.length === 0) return { options, error: "No step count works for this height within the rules." };
+    if (options.length === 0) return { options, error: "No step count works for this height within the limits." };
   } else if (steps != null) {
     // Height unknown: sweep risers. Use a coarser sweep when rounding to millimetres.
     const sweep = Math.max(rules.roundTo, 0.5);
@@ -254,21 +260,69 @@ export function generateOptions({ heightCm = null, steps = null, availableRunCm 
       const stair = buildStair({ steps, riser, tread: pickTread(steps, riser, availableRunCm, rules, detail), availableRun: availableRunCm }, rules, detail);
       if (stair) options.push(stair);
     }
-    if (options.length === 0) return { options, error: `${steps} steps can't be split into flights that follow the rules.` };
+    if (options.length === 0) return { options, error: `${steps} steps can't be split into flights within the limits.` };
   }
   return { options, error: null };
 }
 
 /**
- * Ways out when nothing works, each one tried and known to work:
- * the nearest height or step count, the wider range of steps, or flights that may be even.
+ * The closest stair to what was asked when nothing follows the rules: the right height and flights,
+ * with a riser outside its limits. It keeps the drawing alive, and is always shown with a note.
+ */
+export function nearStair({ heightCm = null, steps = null, availableRunCm = null }, rules, detail = PLAIN) {
+  if (heightCm == null) return null;
+  const outside = (o) => Math.max(rules.minRiser - o.riser, o.riser - rules.maxRiser, 0);
+  const score = (o) => outside(o) * 10 + Math.abs(o.heightDiff);
+  const loose = { ...rules, minRiser: Math.min(rules.minRiser, WIDE_RANGE.minRiser), maxRiser: Math.max(rules.maxRiser, WIDE_RANGE.maxRiser) };
+  return (steps != null ? [steps] : countsFor(heightCm, loose))
+    .map((n) => solve(n, heightCm, availableRunCm, rules, detail))
+    .filter((o) => o && o.riser >= 5 && o.riser <= 25 && Math.abs(o.heightDiff) <= o.riser / 2 + EPS)
+    .reduce((best, o) => (!best || score(o) < score(best) ? o : best), null);
+}
+
+/** The nearest heights below and above `heightCm` that a stair within the rules climbs exactly. */
+export function nearHeights({ heightCm, steps = null, availableRunCm = null }, rules, detail = PLAIN) {
+  const lo = clean(ceilStep(rules.minRiser, rules.roundTo));
+  const hi = clean(floorStep(rules.maxRiser, rules.roundTo));
+  if (lo > hi) return { below: null, above: null };
+  const clamp = (r) => clean(Math.min(hi, Math.max(lo, r)));
+  const rises = new Set();
+  const last = Math.min(400, Math.ceil(heightCm / lo) + 12);
+  for (let n = steps ?? 1; n <= (steps ?? last); n++) {
+    const at = (riser) => {
+      const stair = buildStair({ steps: n, riser, tread: pickTread(n, riser, availableRunCm, rules, detail), availableRun: availableRunCm }, rules, detail);
+      if (stair) rises.add(stair.rise);
+      return stair;
+    };
+    const first = at(clamp(roundStep(heightCm / n, rules.roundTo))) ?? at(lo);
+    const exact = (heightCm - (first?.slopeRise ?? 0)) / n;
+    [-1, 0, 1, 2].forEach((k) => at(clamp(floorStep(exact, rules.roundTo) + k * rules.roundTo)));
+  }
+  const climbs = (h) => generateOptions({ heightCm: h, steps, availableRunCm }, rules, detail).options.some((o) => Math.abs(o.heightDiff) < 1 - EPS);
+  const pick = (list) => {
+    for (const rise of list) {
+      // to the centimetre when that is close enough for the riser's own rounding
+      const value = [Math.round(rise), rise].find((h) => h !== heightCm && h > heightCm === rise > heightCm && climbs(h));
+      if (value != null) return value;
+    }
+    return null;
+  };
+  const sorted = [...rises].sort((a, b) => a - b);
+  return { below: pick(sorted.filter((r) => r < heightCm - EPS).reverse()), above: pick(sorted.filter((r) => r > heightCm + EPS)) };
+}
+
+/**
+ * Ways out when nothing works, each one tried and known to work: the nearest heights or step count,
+ * the smallest change to the riser limits, or flights that may be even.
  */
 export function findFixes({ heightCm = null, steps = null, availableRunCm = null }, rules, detail = PLAIN) {
-  const works = (input, r = rules, d = detail) => generateOptions({ heightCm, steps, availableRunCm, ...input }, r, d).options.length > 0;
+  const asked = { heightCm, steps, availableRunCm };
+  const tryOut = (input, r = rules, d = detail) => generateOptions({ ...asked, ...input }, r, d).options;
+  const works = (...args) => tryOut(...args).length > 0;
   const fixes = [];
   if (steps != null) {
-    if (heightCm != null && works({ steps: null })) {
-      const counts = generateOptions({ heightCm, availableRunCm }, rules, detail).options.map((o) => o.steps);
+    const counts = heightCm != null ? tryOut({ steps: null }).map((o) => o.steps) : [];
+    if (counts.length > 0) {
       fixes.push({ kind: "steps", value: counts.reduce((a, b) => (Math.abs(b - steps) < Math.abs(a - steps) ? b : a)) });
     } else if (heightCm == null) {
       for (let k = 1; k < 12; k++) {
@@ -280,22 +334,71 @@ export function findFixes({ heightCm = null, steps = null, availableRunCm = null
       }
     }
   }
-  if (heightCm != null && steps == null) {
-    const whole = Math.round(heightCm);
-    const near = (dir) => {
-      for (let k = 1; k <= 60; k++) if (whole + dir * k > 0 && works({ heightCm: whole + dir * k })) return whole + dir * k;
-      return null;
-    };
-    [near(-1), near(1)].filter((v) => v != null).forEach((value) => fixes.push({ kind: "height", value }));
-  }
   const wide = { ...rules, ...WIDE_RANGE };
-  if (works({}, wide)) fixes.push({ kind: "wide" });
+  if (heightCm != null) {
+    const { below, above } = nearHeights(asked, rules, detail);
+    if (below != null) fixes.push({ kind: "height", dir: -1, value: below });
+    if (above != null) fixes.push({ kind: "height", dir: 1, value: above });
+    // the same height, with a riser just outside the limits
+    const loose = { ...rules, minRiser: Math.min(rules.minRiser, WIDE_RANGE.minRiser), maxRiser: Math.max(rules.maxRiser, WIDE_RANGE.maxRiser) };
+    const risers = tryOut({}, loose)
+      .filter((o) => o.comfortOk && Math.abs(o.heightDiff) < 1 - EPS)
+      .map((o) => o.riser);
+    const low = Math.max(...risers.filter((r) => r < rules.minRiser - EPS));
+    const high = Math.min(...risers.filter((r) => r > rules.maxRiser + EPS));
+    if (Number.isFinite(low)) fixes.push({ kind: "riser", dir: -1, value: low });
+    if (Number.isFinite(high)) fixes.push({ kind: "riser", dir: 1, value: high });
+  }
+  if (!fixes.some((f) => f.kind === "riser") && works({}, wide)) fixes.push({ kind: "wide" });
   if (detail.repeat && works({}, rules, { ...detail, repeat: null })) fixes.push({ kind: "repeat" });
   if (rules.oddOnly) {
     if (works({}, { ...rules, oddOnly: false })) fixes.push({ kind: "even" });
-    else if (works({}, { ...wide, oddOnly: false })) fixes.push({ kind: "wide-even" });
+    else if (fixes.length === 0 && works({}, { ...wide, oddOnly: false })) fixes.push({ kind: "wide-even" });
   }
   return fixes;
+}
+
+/**
+ * Landings that make the stair climb `heightCm` exactly, when its steps alone can't: a fall of 1-2%
+ * and one length for all, as close as possible to what is set now. Landings with a length of their
+ * own keep it. Null when there is no such pair.
+ */
+export function closeGap({ heightCm, steps = null, availableRunCm = null }, rules, detail = PLAIN) {
+  const lo = clean(ceilStep(rules.minRiser, rules.roundTo));
+  const hi = clean(floorStep(rules.maxRiser, rules.roundTo));
+  if (lo > hi) return null;
+  const wanted = { length: rules.landingLength, slope: detail.slope || DEFAULT_SLOPE };
+  const setTo = (length, slope) => [{ ...rules, landingLength: length }, { ...detail, slope, fill: false }];
+  const found = [];
+  for (const n of steps != null ? [steps] : countsFor(heightCm, rules)) {
+    const middle = (heightCm / n) * 0.99; // landings take a little of the height
+    const risers = new Set([lo, hi, ...[-1, 0, 1].map((k) => clean(Math.min(hi, Math.max(lo, roundStep(middle, rules.roundTo) + k * rules.roundTo))))]);
+    for (const riser of risers) {
+      // at a given riser the rise is n x riser + slope x (a x length + b), so two samples say it all
+      const riseAt = (length) => buildStair({ steps: n, riser, tread: 0 }, ...setTo(length, 1))?.slopeRise;
+      const [r2, r3] = [riseAt(200), riseAt(300)];
+      if (r2 == null || (r2 === 0 && r3 === 0)) continue;
+      const a = (r3 - r2) / 100;
+      const turned = (detail.turns ?? []).slice(0, 60).some((t) => t && t !== "straight");
+      for (let length = Math.max(100, turned ? Math.ceil(detail.width / 5) * 5 : 0); length <= 300; length += 5) {
+        for (let t = 10; t <= 20; t++) {
+          const off = Math.abs(n * riser + (t / 10) * (r2 + a * (length - 200)) - heightCm);
+          if (off > 0.5) continue;
+          found.push({ length, slope: t / 10, steps: n, score: Math.abs(length - wanted.length) / 10 + Math.abs(t / 10 - wanted.slope) * 5 + off * 4 });
+        }
+      }
+    }
+  }
+  found.sort((x, y) => x.score - y.score);
+  let tooLong = null;
+  for (const f of found.slice(0, 40)) {
+    const stair = generateOptions({ heightCm, steps: f.steps, availableRunCm }, ...setTo(f.length, f.slope)).options[0];
+    if (!stair || Math.abs(stair.heightDiff) > 0.5 + EPS) continue;
+    const gap = { length: f.length, slope: f.slope, steps: f.steps };
+    if (stair.fits) return gap;
+    tooLong = tooLong ?? gap;
+  }
+  return tooLong;
 }
 
 /** The option we preselect: fits the run if possible, then closest to target height, then a ~15 cm riser. */
@@ -306,9 +409,10 @@ export function bestOption(options) {
 }
 
 export const fmtCm = (v) => `${parseFloat(clean(v).toFixed(1))}`;
-export const fmtM = (cm) => `${parseFloat((cm / 100).toFixed(3))}`;
+/** Metres to the centimetre, with the millimetre when there is one. */
+export const fmtM = (cm) => (cm / 100).toFixed(3).replace(/0$/, "");
 /** Metres to the centimetre, for lengths read at a glance. */
-export const fmtM2 = (cm) => `${parseFloat((cm / 100).toFixed(2))}`;
+export const fmtM2 = (cm) => (cm / 100).toFixed(2);
 
 /** Shortest run an option can be built in (using the shortest allowed tread). */
 export function minRunFor(option, rules, detail = PLAIN) {

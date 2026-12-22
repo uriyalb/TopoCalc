@@ -4,6 +4,7 @@ import { fmtCm, fmtM2 } from "@/lib/stairs";
 import { fmtLevel } from "@/lib/stairPlan";
 import { landingName, profileLine } from "@/lib/stairProfile";
 import { LandingCard, FlightCard, placeCard, useMeasure } from "@/components/StairsLandingCard";
+import { Chip, LevelEdit, Tap, chipWidth } from "@/components/StairsSpots";
 import { FlowArrow, LengthHandle, flowText } from "@/components/StairsHandles";
 
 const PERSON_CM = 175;
@@ -12,14 +13,14 @@ const dim = (on) => ({ stroke: on ? HL : "#000", strokeWidth: on ? 4 : 2 });
 
 function useWidth() {
   const ref = useRef(null);
-  const [width, setWidth] = useState(600);
+  const [width, setWidth] = useState(null);
   useEffect(() => {
     if (!ref.current) return;
     const ro = new ResizeObserver(([entry]) => setWidth(Math.max(260, entry.contentRect.width)));
     ro.observe(ref.current);
     return () => ro.disconnect();
   }, []);
-  return [ref, width];
+  return [ref, width ?? 600, width != null];
 }
 
 // Blocky figure, 175 cm tall, feet centred on (x, y). `s` is px per cm.
@@ -51,6 +52,7 @@ const Label = ({ x, y, children, anchor = "middle", color = "#000", size = 11 })
     stroke="#f7fee7"
     strokeWidth="3"
     paintOrder="stroke"
+    pointerEvents="none"
     style={{ textTransform: "uppercase", letterSpacing: "0.04em" }}
   >
     {children}
@@ -90,9 +92,9 @@ function AddEnd({ x, y, w, end, onAdd }) {
  * open right on it.
  */
 export default function StairsDiagram({ stair, pieces, availableRun, highlight, baseLevel = 0, unfolded = false, flip = false, editor }) {
-  const [ref, width] = useWidth();
+  const [ref, width, ready] = useWidth(); // a card waits for the real width, to open in the right place
   const [cardRef, cardSize] = useMeasure({ w: 240, h: 80 });
-  const { piece: sel, landing, flight: flightEdit, select, tool } = editor;
+  const { piece: sel, landing, flight: flightEdit, select, tool, spots, goTo } = editor;
   const side = useRef(null);
   const [held, setHeld] = useState(null); // while a handle is dragged: the frame, and the edge kept still
   const selId = sel?.id ?? null;
@@ -105,18 +107,20 @@ export default function StairsDiagram({ stair, pieces, availableRun, highlight, 
   const tail = 110; // upper ground after it ends (cm)
   const multi = pieces.length > 1;
   const adds = editor.addEnds && (stair.startLength === 0 || stair.endLength === 0);
-  const pad = { l: 8, r: 54, t: unfolded ? 30 : 10, b: multi ? 84 : 58 };
-  const maxH = Math.min(380, Math.max(240, width * 0.55)); // leaves room for the step close-up below
+  const pad = { l: 8, r: 54, t: availableRun != null ? 40 : 30, b: multi ? 84 : 58 };
+  // One height whatever the stair, so nothing below moves; leaves room for the step close-up
+  const height = Math.min(328, Math.max(240, width * 0.55));
   const fitted = () => {
     const spanCm = lead + Math.max(run, availableRun ?? 0) + tail;
     const tallCm = Math.max(rise + PERSON_CM, PERSON_CM) + 25;
-    const s = Math.min((width - pad.l - pad.r) / spanCm, (maxH - pad.t - pad.b) / tallCm);
-    return { s, tallCm, height: tallCm * s + pad.t + pad.b, offset: (width - pad.l - pad.r - spanCm * s) / 2, shift: 0 };
+    const s = Math.min((width - pad.l - pad.r) / spanCm, (height - pad.t - pad.b) / tallCm);
+    const spare = height - pad.t - pad.b - tallCm * s;
+    return { s, tallCm: tallCm + spare / 2 / s, offset: (width - pad.l - pad.r - spanCm * s) / 2, shift: 0 };
   };
   const inner = (p) => (p.key === "start" ? p.s1 : p.s0);
   const heldPiece = held && pieces.find((p) => p.id === held.id);
   const frame = heldPiece ? { ...held.frame, shift: held.frame.shift + (held.inner - inner(heldPiece)) * held.frame.s } : fitted();
-  const { s, tallCm, height } = frame;
+  const { s, tallCm } = frame;
   const X0 = (cm) => pad.l + frame.offset + frame.shift + (lead + cm) * s;
   const X = flip ? (cm) => width - X0(cm) : X0;
   const Y = (cm) => pad.t + (tallCm - cm) * s;
@@ -161,17 +165,31 @@ export default function StairsDiagram({ stair, pieces, availableRun, highlight, 
   const docked = card && card.x == null;
   const level = (z) => fmtLevel(baseLevel + z);
 
+  // The two levels, over the heads of the figures, where the drawing is always empty
+  const over175 = (cm, z, text) => ({
+    x: Math.max(chipWidth(text, true) / 2 + 4, Math.min(width - chipWidth(text, true) / 2 - 4, X(cm))),
+    y: Math.max(availableRun != null || (unfolded && cm < 0) ? 38 : 26, Y(z + PERSON_CM) - 16),
+  });
+  const levelChips = [
+    { id: "bottom", text: level(0), ...over175(-lead / 2, 0, level(0)) },
+    { id: "top", text: level(rise), ...over175(run + tail / 2, rise, level(rise)) },
+  ];
+  const openLevel = levelChips.find((c) => c.id === spots.open);
+
   let cardEl = null;
-  if (sel && landing)
+  if (ready && sel && landing)
     cardEl = (
       <LandingCard key={`card-${sel.id}`} ref={cardRef} x={card.x} y={card.y} title={landingName(sel.key)} level={level(sel.z0)} edit={landing} canTurn={false} flowRot={flip ? 0 : 180} faded={Boolean(held)} onClose={() => select(null)} />
     );
-  else if (sel && flightEdit)
+  else if (ready && sel && flightEdit)
     cardEl = <FlightCard key={`card-${sel.id}`} ref={cardRef} x={card.x} y={card.y} title={`Flight ${sel.key + 1}`} level={`${level(sel.z0)} → ${level(sel.z1)}`} edit={flightEdit} onClose={() => select(null)} />;
 
   return (
     <div className="grid min-w-0 gap-2">
-      <div ref={ref} className="relative w-full min-w-0 bg-lime-50 border-4 border-black shadow-[4px_4px_0px_#000] overflow-hidden" onClick={() => sel && select(null)}>
+      <div ref={ref} className="relative w-full min-w-0 bg-lime-50 border-4 border-black shadow-[4px_4px_0px_#000] overflow-hidden" onClick={() => {
+        if (sel) select(null);
+        spots.onClose();
+      }}>
         <svg width={width} height={height} className="block max-w-full" role="img" aria-label={`Section of a stair with ${stair.steps} steps`}>
           <defs>
             <pattern id="stair-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
@@ -282,15 +300,14 @@ export default function StairsDiagram({ stair, pieces, availableRun, highlight, 
           <g pointerEvents="none">
             <Person x={X(-lead / 2)} y={Y(0)} s={s} />
             <Person x={X(run + tail / 2)} y={Y(rise)} s={s} ghost />
-            <Label x={X(-lead / 2)} y={Y(PERSON_CM) - 6} size={10}>1.75 m</Label>
           </g>
 
           {/* Available run limit */}
           {availableRun != null && (
             <g pointerEvents="none">
-              <line x1={X(availableRun)} y1={pad.t} x2={X(availableRun)} y2={groundY} stroke={over ? "#dc2626" : "#000"} strokeWidth="2" strokeDasharray="6 5" />
-              <Label x={X(availableRun) - 6 * out} y={pad.t + 12} anchor={flip ? "start" : "end"} color={over ? "#dc2626" : "#000"} size={10}>
-                Limit {fmtM2(availableRun)} m
+              <line x1={X(availableRun)} y1="8" x2={X(availableRun)} y2={groundY} stroke={over ? "#dc2626" : "#000"} strokeWidth="2" strokeDasharray="6 5" />
+              <Label x={X(availableRun) - 6 * out} y="18" anchor={flip ? "start" : "end"} color={over ? "#dc2626" : "#000"} size={10}>
+                Max {fmtM2(availableRun)} m
               </Label>
             </g>
           )}
@@ -307,6 +324,20 @@ export default function StairsDiagram({ stair, pieces, availableRun, highlight, 
                     <line x1={X(c.s0)} y1={dimY - tick} x2={X(c.s0)} y2={dimY + tick} />
                     <line x1={X(c.s1)} y1={dimY - tick} x2={X(c.s1)} y2={dimY + tick} />
                   </g>
+                  {(c.kind === "landing" || editor.canPickFlight) && (
+                    <rect
+                      x={Math.min(X(c.s0), X(c.s1))}
+                      y={dimY - 8}
+                      width={Math.abs(X(c.s1) - X(c.s0))}
+                      height="26"
+                      fill="transparent"
+                      className="cursor-pointer"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        select(sel === c ? null : c.id);
+                      }}
+                    />
+                  )}
                   {wide && (
                     <Label x={X((c.s0 + c.s1) / 2)} y={dimY + 14} size={10} color={on ? HL : "#000"}>
                       {fmtM2(c.s1 - c.s0)}
@@ -320,7 +351,10 @@ export default function StairsDiagram({ stair, pieces, availableRun, highlight, 
             <line x1={X(0)} y1={totalY - tick} x2={X(0)} y2={totalY + tick} />
             <line x1={X(run)} y1={totalY - tick} x2={X(run)} y2={totalY + tick} />
           </g>
-          <Label x={X(run / 2)} y={totalY + 16} color={over ? "#dc2626" : "#000"}>Run {fmtM2(run)} m</Label>
+          <Tap id="run" label="Length of the stair: change the most it may take" onClick={() => goTo("length")}>
+            <rect x={X(run / 2) - 50} y={totalY + 3} width="100" height="20" fill="transparent" />
+            <Label x={X(run / 2)} y={totalY + 16} color={over ? "#dc2626" : "#000"}>Run {fmtM2(run)} m</Label>
+          </Tap>
 
           {/* Rise dimension */}
           <g {...dim(highlight === "rise")}>
@@ -328,9 +362,28 @@ export default function StairsDiagram({ stair, pieces, availableRun, highlight, 
             <line x1={dimX - tick} y1={Y(0)} x2={dimX + tick} y2={Y(0)} />
             <line x1={dimX - tick} y1={Y(rise)} x2={dimX + tick} y2={Y(rise)} />
           </g>
-          <text transform={`translate(${dimX + 16 * out} ${(Y(0) + Y(rise)) / 2}) rotate(-90)`} textAnchor="middle" fontSize="11" fontWeight="900" style={{ textTransform: "uppercase", letterSpacing: "0.04em" }}>
-            Rise {fmtM2(rise)} m
-          </text>
+          <Tap id="rise" label="Height of the stair: change it" onClick={() => goTo("height")}>
+            <text transform={`translate(${dimX + 16 * out} ${(Y(0) + Y(rise)) / 2}) rotate(-90)`} textAnchor="middle" fontSize="11" fontWeight="900" style={{ textTransform: "uppercase", letterSpacing: "0.04em" }}>
+              Rise {fmtM2(rise)} m
+            </text>
+          </Tap>
+
+          {levelChips.map((c) => (
+            <Chip
+              key={c.id}
+              id={c.id}
+              x={c.x}
+              y={c.y}
+              name={spots[c.id].short}
+              label={`Change the ${spots[c.id].name.toLowerCase()}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                spots.onOpen(c.id);
+              }}
+            >
+              {c.text}
+            </Chip>
+          ))}
 
           {/* Room for a landing at either end */}
           {adds && stair.startLength === 0 && <AddEnd x={X(-lead / 2)} y={totalY} w={Math.max(26, Math.min(44, lead * s - 6))} end="start" onAdd={editor.onAddEnd} />}
@@ -371,7 +424,12 @@ export default function StairsDiagram({ stair, pieces, availableRun, highlight, 
             }}
           />
         )}
-        <AnimatePresence>{!docked && cardEl}</AnimatePresence>
+        <AnimatePresence>
+          {!docked && cardEl}
+          {openLevel && (
+            <LevelEdit key={openLevel.id} x={Math.max(4, Math.min(width - 236, openLevel.x - 115))} y={openLevel.y + 14} {...spots[openLevel.id]} onClose={spots.onClose} />
+          )}
+        </AnimatePresence>
         {unfolded && (
           <span className={`pointer-events-none absolute top-2 ${flip ? "right-2" : "left-2"} border-2 border-black bg-white px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-black`} title="The turns are straightened out so every flight and landing reads in one line">
             Unfolded along the walking line
@@ -388,13 +446,13 @@ export function StepDetail({ riser, tread, highlight }) {
   const s = 2.6;
   const pad = { l: 128, t: 30, r: 16, b: 14 };
   const w = (tread * 2 + 14) * s + pad.l + pad.r;
-  const h = (riser * 2 + 16) * s + pad.t + pad.b;
+  const h = (riser * 2 + 2) * s + pad.t + pad.b;
   const X = (cm) => pad.l + cm * s;
   const Y = (cm) => h - pad.b - cm * s;
   const d = `M ${X(-14)} ${Y(-5)} L ${X(-14)} ${Y(0)} L ${X(0)} ${Y(0)} L ${X(0)} ${Y(riser)} L ${X(tread)} ${Y(riser)} L ${X(tread)} ${Y(riser * 2)} L ${X(tread * 2)} ${Y(riser * 2)} L ${X(tread * 2)} ${Y(-5)} Z`;
   const shoe = 28;
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-auto max-h-40" role="img" aria-label="Close-up of one step with a shoe for scale">
+    <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="xMinYMid meet" className="h-28 w-full" role="img" aria-label="Close-up of one step with a shoe for scale">
       <path d={d} fill="#84cc16" stroke="#000" strokeWidth="3" shapeRendering="crispEdges" />
       {/* shoe */}
       <g fill="#000" shapeRendering="crispEdges">
