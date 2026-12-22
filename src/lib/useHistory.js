@@ -6,7 +6,7 @@ const LIMIT = 100;
 /**
  * State with undo. Changes tagged with the same `merge` key in quick succession (typing, holding a
  * stepper) count as one step. A drag is one step too: `begin` it, change with `live`, then `commit`,
- * or `cancel` to put everything back.
+ * or `cancel` to put everything back. `holding` is true in between.
  */
 export function useHistory(initial) {
   const [state, setState] = useState(initial);
@@ -15,6 +15,7 @@ export function useHistory(initial) {
   const last = useRef({ key: null, at: 0 });
   const held = useRef(null); // the state when a drag began
   const [depth, setDepth] = useState(0);
+  const [holding, setHolding] = useState(false);
 
   const show = (next) => {
     now.current = next;
@@ -41,15 +42,18 @@ export function useHistory(initial) {
 
   const begin = useCallback(() => {
     held.current = now.current;
+    setHolding(true);
   }, []);
   const commit = useCallback(() => {
     if (held.current && held.current !== now.current) push(held.current);
     held.current = null;
+    setHolding(false);
     last.current = { key: null, at: 0 };
   }, []);
   const cancel = useCallback(() => {
     if (held.current) show(held.current);
     held.current = null;
+    setHolding(false);
   }, []);
   const undo = useCallback(() => {
     if (held.current || past.current.length === 0) return;
@@ -59,5 +63,5 @@ export function useHistory(initial) {
     setDepth(past.current.length);
   }, []);
 
-  return [state, set, { begin, commit, cancel, undo, canUndo: depth > 0 }];
+  return [state, set, { begin, commit, cancel, undo, canUndo: depth > 0, holding }];
 }

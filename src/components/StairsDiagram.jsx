@@ -106,17 +106,19 @@ export default function StairsDiagram({ stair, pieces, availableRun, highlight, 
   const multi = pieces.length > 1;
   const adds = editor.addEnds && (stair.startLength === 0 || stair.endLength === 0);
   const pad = { l: 8, r: 54, t: unfolded ? 30 : 10, b: multi ? 84 : 58 };
-  const maxH = Math.min(380, Math.max(240, width * 0.55)); // leaves room for the step close-up below
+  // One height whatever the stair, so nothing below moves; leaves room for the step close-up
+  const height = Math.min(344, Math.max(240, width * 0.55));
   const fitted = () => {
     const spanCm = lead + Math.max(run, availableRun ?? 0) + tail;
     const tallCm = Math.max(rise + PERSON_CM, PERSON_CM) + 25;
-    const s = Math.min((width - pad.l - pad.r) / spanCm, (maxH - pad.t - pad.b) / tallCm);
-    return { s, tallCm, height: tallCm * s + pad.t + pad.b, offset: (width - pad.l - pad.r - spanCm * s) / 2, shift: 0 };
+    const s = Math.min((width - pad.l - pad.r) / spanCm, (height - pad.t - pad.b) / tallCm);
+    const spare = height - pad.t - pad.b - tallCm * s;
+    return { s, tallCm: tallCm + spare / 2 / s, offset: (width - pad.l - pad.r - spanCm * s) / 2, shift: 0 };
   };
   const inner = (p) => (p.key === "start" ? p.s1 : p.s0);
   const heldPiece = held && pieces.find((p) => p.id === held.id);
   const frame = heldPiece ? { ...held.frame, shift: held.frame.shift + (held.inner - inner(heldPiece)) * held.frame.s } : fitted();
-  const { s, tallCm, height } = frame;
+  const { s, tallCm } = frame;
   const X0 = (cm) => pad.l + frame.offset + frame.shift + (lead + cm) * s;
   const X = flip ? (cm) => width - X0(cm) : X0;
   const Y = (cm) => pad.t + (tallCm - cm) * s;
@@ -394,7 +396,7 @@ export function StepDetail({ riser, tread, highlight }) {
   const d = `M ${X(-14)} ${Y(-5)} L ${X(-14)} ${Y(0)} L ${X(0)} ${Y(0)} L ${X(0)} ${Y(riser)} L ${X(tread)} ${Y(riser)} L ${X(tread)} ${Y(riser * 2)} L ${X(tread * 2)} ${Y(riser * 2)} L ${X(tread * 2)} ${Y(-5)} Z`;
   const shoe = 28;
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-auto max-h-40" role="img" aria-label="Close-up of one step with a shoe for scale">
+    <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="xMinYMid meet" className="h-32 w-full" role="img" aria-label="Close-up of one step with a shoe for scale">
       <path d={d} fill="#84cc16" stroke="#000" strokeWidth="3" shapeRendering="crispEdges" />
       {/* shoe */}
       <g fill="#000" shapeRendering="crispEdges">
