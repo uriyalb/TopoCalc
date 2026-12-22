@@ -352,7 +352,7 @@ export default function Stairs3D({ stair, pieces, crossings, width }) {
 
   return (
     <div className="relative w-full min-w-0 border-4 border-black bg-lime-50 shadow-[4px_4px_0px_#000] overflow-hidden">
-      <div ref={mountRef} className="h-[360px] sm:h-[440px] w-full cursor-grab active:cursor-grabbing touch-none" aria-label="The stair in 3D, with a 1.75 m figure" role="img" />
+      <div ref={mountRef} className="h-[360px] lg:h-[372px] w-full cursor-grab active:cursor-grabbing touch-none" aria-label="The stair in 3D, with a 1.75 m figure" role="img" />
       <div className="absolute left-2 top-2 flex gap-2">
         <motion.button
           type="button"

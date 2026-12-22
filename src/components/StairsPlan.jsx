@@ -497,7 +497,7 @@ export default function StairsPlan({ stair, rebuild, pieces, crossings, levels, 
         spots.onClose();
       }}
     >
-      <div ref={ref} className="h-[480px] sm:h-[440px] w-full">
+      <div ref={ref} className="h-[480px] sm:h-[440px] lg:h-[372px] w-full">
         <svg width={w} height={height} className="block max-w-full" role="img" aria-label="The stair from above">
           <defs>
             {/* hatches in cm, sized so they look the same at any zoom */}

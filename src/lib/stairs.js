@@ -401,6 +401,41 @@ export function closeGap({ heightCm, steps = null, availableRunCm = null }, rule
   return tooLong;
 }
 
+/**
+ * Stairs that stay under `heightCm` and inside the length, for when a path takes what is left.
+ * One per step count, best first: [{ steps, stair, up, length, slope }], where the path climbs `up`
+ * cm over `length` cm at `slope` %. With no length to keep to, length and slope are null and the
+ * highest stair comes first; otherwise the gentlest path does. `tread` is one set by hand.
+ */
+export function pathsFor({ heightCm, availableRunCm = null, tread = null }, rules, detail = PLAIN) {
+  const lo = clean(ceilStep(rules.minRiser, rules.roundTo));
+  const hi = clean(floorStep(rules.maxRiser, rules.roundTo));
+  if (lo > hi) return [];
+  const plain = { ...detail, fill: false }; // the path takes the spare length, not the landings
+  const list = [];
+  for (let steps = 1; steps <= Math.min(400, Math.ceil(heightCm / lo) + 12); steps++) {
+    const at = (riser) => buildStair({ steps, riser, tread: tread ?? pickTread(steps, riser, availableRunCm, rules, plain), availableRun: availableRunCm }, rules, plain);
+    // the tallest riser that still ends under the top; landings may climb a little too
+    let stair = null;
+    let riser = Math.min(hi, clean(floorStep(heightCm / steps, rules.roundTo)));
+    for (let tries = 0; riser >= lo - EPS && tries < 12; tries++) {
+      const s = at(riser);
+      if (s && s.rise <= heightCm + EPS) {
+        stair = s;
+        break;
+      }
+      const over = s ? Math.max(rules.roundTo, ceilStep((s.rise - heightCm) / steps, rules.roundTo)) : rules.roundTo;
+      riser = clean(riser - over);
+    }
+    if (!stair || !stair.fits) continue;
+    const up = clean(heightCm - stair.rise);
+    const length = availableRunCm == null ? null : clean(Math.max(0, availableRunCm - stair.run));
+    const slope = length == null ? null : up < 0.05 ? 0 : length < 1 ? Infinity : (up / length) * 100;
+    list.push({ steps, stair, up, length, slope });
+  }
+  return list.sort((a, b) => (a.slope ?? 0) - (b.slope ?? 0) || a.up - b.up || a.steps - b.steps);
+}
+
 /** The option we preselect: fits the run if possible, then closest to target height, then a ~15 cm riser. */
 export function bestOption(options) {
   if (options.length === 0) return null;

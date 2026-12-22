@@ -2,73 +2,76 @@
 // numbers on the drawings and the "take me there" jumps are all built from this.
 import { fmtCm, fmtM2 } from "@/lib/stairs";
 
-export const GROUPS = [
-  { id: "steps", label: "Steps" },
+export const ROWS = [
+  { id: "riser", label: "Riser" },
+  { id: "tread", label: "Tread" },
   { id: "flights", label: "Flights" },
   { id: "landings", label: "Landings" },
-  { id: "ends", label: "Ends" },
-  { id: "size", label: "Size" },
+  { id: "width", label: "Width" },
+  { id: "more", label: "More" },
 ];
 
-/**
- * at: "top" (a field over the result), "list" (in its group), "piece" (on one landing or flight,
- * reached from its group). advanced: only counts in Advanced; from Basic, choosing it goes there.
- */
+/** A setting with no `row` is one of the big fields at the top. */
 export const SETTINGS = [
-  { id: "bottom", name: "Bottom level", at: "top" },
-  { id: "top", name: "Top level", at: "top" },
-  { id: "height", name: "Height", at: "top" },
-  { id: "length", name: "Max length", at: "top" },
-  { id: "steps", name: "Steps", at: "top" },
-  { id: "riser", name: "Riser", hint: "step height", at: "top" },
+  { id: "bottom", name: "Bottom level" },
+  { id: "top", name: "Top level" },
+  { id: "height", name: "Height" },
+  { id: "length", name: "Total length" },
 
-  { id: "tread", name: "Tread", hint: "step depth", at: "list", group: "steps" },
-  { id: "topTread", name: "Top tread", hint: "last step of a flight", at: "list", group: "steps", advanced: true },
-  { id: "riserRange", name: "Riser limits", hint: "when Riser is Auto", at: "list", group: "steps" },
-  { id: "treadRange", name: "Tread limits", at: "list", group: "steps" },
-  { id: "rounding", name: "Round risers to", at: "list", group: "steps" },
+  { id: "riser", name: "Step height", row: "riser" },
+  { id: "riserRange", name: "Limits", row: "riser" },
+  { id: "rounding", name: "Round to", row: "riser" },
 
-  { id: "repeat", name: "Flights", at: "list", group: "flights" },
-  { id: "odd", name: "Odd steps only", hint: "in every flight", at: "list", group: "flights" },
-  { id: "maxFlight", name: "Max height", hint: "of one flight", at: "list", group: "flights" },
-  { id: "oneFlight", name: "Change one", hint: "its own steps", at: "piece", group: "flights", advanced: true },
+  { id: "tread", name: "Step depth", row: "tread" },
+  { id: "treadRange", name: "Limits", row: "tread" },
 
-  { id: "landing", name: "Length", hint: "of every landing", at: "list", group: "landings" },
-  { id: "slope", name: "Slope", hint: "counts in the height", at: "list", group: "landings", advanced: true },
-  { id: "flow", name: "Drains to", at: "list", group: "landings", advanced: true },
-  { id: "stretch", name: "Stretch to max length", at: "list", group: "landings" },
-  { id: "oneLanding", name: "Change one", hint: "its length", at: "piece", group: "landings" },
-  { id: "turn", name: "Turn at", hint: "L or U shape", at: "piece", group: "landings" },
+  { id: "repeat", name: "Steps in each flight", row: "flights" },
+  { id: "odd", name: "Odd numbers only", row: "flights" },
+  { id: "maxFlight", name: "Max height", row: "flights" },
+  { id: "oneFlight", name: "Change one flight", row: "flights" },
 
-  { id: "start", name: "Landing at the start", at: "list", group: "ends", advanced: true },
-  { id: "end", name: "Landing at the end", at: "list", group: "ends", advanced: true },
-  { id: "path", name: "Path takes the rest", hint: "height the steps can't", at: "list", group: "ends" },
+  { id: "landing", name: "Length", row: "landings" },
+  { id: "stretch", name: "Fill the total length", row: "landings" },
+  { id: "oneLanding", name: "Change one landing", row: "landings" },
+  { id: "turn", name: "Turn at", row: "landings" },
 
-  { id: "width", name: "Stair width", at: "list", group: "size" },
-  { id: "direction", name: "Climbs to the", at: "list", group: "size" },
-  { id: "headroom", name: "Headroom", hint: "where it crosses itself", at: "list", group: "size" },
+  { id: "width", name: "Stair width", row: "width" },
+  { id: "direction", name: "Climbs to the", row: "width" },
+  { id: "headroom", name: "Headroom", row: "width" },
+
+  { id: "slope", name: "Sloping landings", row: "more" },
+  { id: "flow", name: "Drain to", row: "more" },
+  { id: "topTread", name: "Top tread", row: "more" },
+  { id: "start", name: "Start landing", row: "more" },
+  { id: "end", name: "End landing", row: "more" },
+  { id: "path", name: "Path takes the rest", row: "more" },
 ];
 
 export const settingOf = (id) => SETTINGS.find((s) => s.id === id);
-/** The group a piece of the stair belongs to, from its id (ls, l0…, le, f0…). */
-export const groupOfPiece = (id) => (id[0] === "f" ? "flights" : id === "ls" || id === "le" ? "ends" : "landings");
+/** The row a piece of the stair belongs to, from its id (ls, l0…, le, f0…). */
+export const rowOfPiece = (id) => (id[0] === "f" ? "flights" : id === "ls" || id === "le" ? "more" : "landings");
 
 const FLOWS = { 0: "down", 90: "left", 180: "up", [-90]: "right" };
 export const flowName = (deg) => FLOWS[deg] ?? `${Math.abs(deg)}° ${deg > 0 ? "left" : "right"}`;
 
-/** What a closed group says, so the values can be read without opening it. */
-export function groupSummary(group, cfg, stair, rules) {
-  const adv = cfg.mode === "advanced";
-  const list = {
-    steps: () => [stair ? `${fmtCm(stair.tread)} cm tread` : `${fmtCm(rules.minTread)}–${fmtCm(rules.maxTread)} cm tread`, adv && cfg.topTreadOn && `top ${fmtM2(cfg.topTread)} m`],
-    landings: () => [cfg.fill ? "stretched" : `${fmtM2(rules.landingLength)} m`, adv && cfg.slopeOn ? `${cfg.slope}% ${flowName(cfg.flow)}` : "level"],
-    ends: () => {
-      const has = [adv && cfg.startLength > 0 && `start ${fmtM2(cfg.startLength)} m`, adv && cfg.endLength > 0 && `end ${fmtM2(cfg.endLength)} m`, cfg.rest && `path ${cfg.rest === "bottom" ? "below" : "above"}`].filter(Boolean);
-      return has.length > 0 ? has : ["none"];
-    },
-    size: () => [`${fmtM2(cfg.width)} m wide`],
-  }[group];
-  return list ? list().filter(Boolean).join(" · ") : "";
+/** What a closed row says: { value, auto } where auto means the tool chose it. */
+export function rowValue(row, cfg, stair) {
+  if (row === "riser") return { value: cfg.riser || stair ? `${fmtCm(cfg.riser ?? stair.riser)} cm` : "", auto: cfg.riser == null };
+  if (row === "tread") return { value: stair ? `${fmtCm(stair.tread)} cm` : "", auto: cfg.tread == null };
+  if (row === "flights") {
+    const f = stair?.flights ?? [];
+    const value = f.length === 0 ? "" : f.every((n) => n === f[0]) ? `${f.length} × ${f[0]}` : f.join("+").length <= 11 ? f.join("+") : `${f.length} flights`;
+    return { value, auto: cfg.repeat == null && Object.keys(cfg.flightSteps).length === 0 };
+  }
+  if (row === "landings") {
+    const l = stair?.landingLengths ?? [];
+    if (l.length === 0) return { value: stair ? "none" : "", auto: false };
+    const [lo, hi] = [Math.min(...l), Math.max(...l)];
+    return { value: `${l.length} × ${hi - lo < 1.01 ? fmtM2(lo) : `${fmtM2(lo)}–${fmtM2(hi)}`} m`, auto: false };
+  }
+  if (row === "width") return { value: `${fmtM2(cfg.width)} m`, auto: false };
+  const on = [cfg.slopeOn && `slope ${cfg.slope}%`, cfg.topTreadOn && `top ${fmtM2(cfg.topTread)}`, cfg.startLength + cfg.endLength > 0 && "end landings", cfg.rest && `path ${cfg.rest === "bottom" ? "below" : "above"}`].filter(Boolean);
+  return { value: on.length > 1 ? `${on.length} on` : (on[0] ?? ""), auto: false };
 }
 
 // ---- Levels: bottom, top and the height between them ----
