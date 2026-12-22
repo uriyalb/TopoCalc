@@ -1,7 +1,9 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, animate, AnimatePresence } from "framer-motion";
 import { fmtLevel, layoutPieces } from "@/lib/stairPlan";
-import { LandingCard, Floating, MiniStepper, placeCard, useMeasure } from "@/components/StairsLandingCard";
+import { landingName } from "@/lib/stairProfile";
+import { LandingCard, FlightCard, Floating, MiniStepper, placeCard, useMeasure } from "@/components/StairsLandingCard";
+import { FlowArrow, FlowDial, LengthHandle, DIAL_R, GRIP_R, WATER, flowText } from "@/components/StairsHandles";
 
 export { TurnIcon } from "@/components/StairsLandingCard";
 
@@ -13,6 +15,7 @@ const DIRS = [
   [-1, 0],
   [0, -1],
 ];
+const GHOST_WIDE = 48; // px: the dashed "add a landing" frame at either end
 const NARROW = 560; // px: below this the plan turns so the stair climbs up the screen
 
 /**
@@ -70,13 +73,14 @@ function stillFits(v, b, fit, p) {
 
 /**
  * A view that stays put while the stair still fits in it, and glides to a new one when it must
- * change — no recentring jump each time a landing turns.
+ * change — no recentring jump each time a landing turns. While something is dragged it holds the
+ * `anchor` ({ x, y } turned plan point, at: screen point) still and doesn't move for anything else.
  */
-function useSteadyView(b, w, h, pads, theta) {
+function useSteadyView(b, w, h, pads, theta, anchor) {
   const fit = fitView(b, w, h, pads, theta);
   const [view, setView] = useState(fit);
   const cur = useRef(fit);
-  const key = `${b.minX.toFixed(1)},${b.maxX.toFixed(1)},${b.minY.toFixed(1)},${b.maxY.toFixed(1)},${w},${h},${theta},${pads.l},${pads.r},${pads.t},${pads.b}`;
+  const key = `${b.minX.toFixed(1)},${b.maxX.toFixed(1)},${b.minY.toFixed(1)},${b.maxY.toFixed(1)},${w},${h},${theta},${pads.l},${pads.r},${pads.t},${pads.b},${Boolean(anchor)}`;
   useLayoutEffect(() => {
     const from = cur.current;
     const set = (v) => {
@@ -85,16 +89,20 @@ function useSteadyView(b, w, h, pads, theta) {
     };
     // the panel resized or the drawing turned round: follow at once
     if (from.w !== w || from.h !== h || from.theta !== theta) return set(fit);
-    if (stillFits(from, b, fit, pads)) return undefined;
+    if (anchor) return undefined;
+    if (stillFits(from, b, fit, pads)) return set(from);
     const ctl = animate(0, 1, {
       duration: 0.45,
       ease: [0.22, 1, 0.36, 1],
       onUpdate: (t) => set({ k: from.k + (fit.k - from.k) * t, tx: from.tx + (fit.tx - from.tx) * t, ty: from.ty + (fit.ty - from.ty) * t, w, h, theta }),
     });
     return () => ctl.stop();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
-  return view.w === w && view.h === h && view.theta === theta ? view : fit;
+  const shown = view.w === w && view.h === h && view.theta === theta ? view : fit;
+  if (!anchor) return shown;
+  const held = { ...shown, tx: anchor.at.x - anchor.x * shown.k, ty: anchor.at.y + anchor.y * shown.k };
+  cur.current = held; // let go from here
+  return held;
 }
 
 const boxOf = (pieces) => ({
@@ -103,6 +111,8 @@ const boxOf = (pieces) => ({
   minY: Math.min(...pieces.map((p) => p.box.minY)),
   maxY: Math.max(...pieces.map((p) => p.box.maxY)),
 });
+
+const middle = (p) => ({ x: (p.box.minX + p.box.maxX) / 2, y: (p.box.minY + p.box.maxY) / 2 });
 
 const chipWidth = (text) => String(text).length * 6.6 + 12;
 
@@ -126,6 +136,22 @@ function Chip({ x, y, children, tone = "white", onClick, label }) {
       </text>
       {/* a tiny pencil: this one can be changed */}
       {onClick && <path d={`M ${x + w / 2 - 12} ${y + 4} l 6 -6 l 2 2 l -6 6 z`} fill="#000" />}
+    </g>
+  );
+}
+
+/** What a drag is doing, in numbers, beside the handle. */
+function Readout({ x, y, w, water, children }) {
+  const text = String(children);
+  const cw = text.length * 7 + 16;
+  const cx = Math.max(cw / 2 + 4, Math.min(w - cw / 2 - 4, x));
+  const cy = Math.max(14, y);
+  return (
+    <g pointerEvents="none" data-readout="">
+      <rect x={cx - cw / 2} y={cy - 12} width={cw} height={24} fill={water ? WATER : "#000"} stroke="#000" strokeWidth="2" />
+      <text x={cx} y={cy + 4} textAnchor="middle" fontSize="12" fontWeight="900" fill="#fff" style={{ fontVariantNumeric: "tabular-nums" }}>
+        {text}
+      </text>
     </g>
   );
 }
@@ -160,46 +186,33 @@ function LevelEdit({ x, y, value, onChange, onClose }) {
  * into place under a view that only moves when it has to. On a phone the plan turns so the stair
  * climbs up the screen.
  */
-export default function StairsPlan({
-  stair,
-  pieces,
-  crossings,
-  levels,
-  width,
-  onWidth,
-  onBaseLevel,
-  landingLength,
-  turns,
-  startHeading = 0,
-  highlight,
-  onHighlight,
-  selected,
-  onSelect,
-  landing, // { onTurn(i, t), onLength(i, cm), onOwn(i, own), minLength(i), filling }
-  footprint,
-  showHint,
-  minHeadroom,
-}) {
+export default function StairsPlan({ stair, rebuild, pieces, crossings, levels, onWidth, onBaseLevel, startHeading = 0, highlight, onHighlight, editor, footprint, showHint, minHeadroom }) {
+  const { width } = stair;
+  const { piece: sel, tool, landing, flight: flightEdit, select } = editor;
   const [ref, { w, h: height }] = useSize();
   const [preview, setPreview] = useState(null); // turn hovered in the card
   const [editing, setEditing] = useState(null); // "width" | "base"
+  const [held, setHeld] = useState(null); // what a drag keeps still: { id, inner, at }
   const side = useRef(null);
+  const selId = sel?.id ?? null;
   useEffect(() => {
     setPreview(null);
     side.current = null;
-    if (selected != null) setEditing(null);
-  }, [selected]);
+    if (selId != null) setEditing(null);
+  }, [selId]);
 
   const flip = startHeading === 2;
-  const theta = w < NARROW ? (flip ? -90 : 90) : 0;
+  const narrow = w < NARROW;
+  const theta = narrow ? (flip ? -90 : 90) : 0;
+  const GHOST = narrow ? 32 : GHOST_WIDE;
 
   const ghost = useMemo(() => {
-    if (selected == null || preview == null || preview === turns[selected]) return null;
-    const next = [...turns];
-    next[selected] = preview;
-    return layoutPieces(stair, { landingLength, width, turns: next, startHeading });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected, preview, stair, turns.join(","), landingLength, width, startHeading]);
+    if (sel?.kind !== "landing" || preview == null || preview === sel.turn) return null;
+    const turns = [...stair.turns];
+    turns[sel.key] = preview;
+    const next = rebuild({ turns });
+    return next && layoutPieces(next, { startHeading });
+  }, [sel, preview, stair, startHeading]);
 
   // Screen direction of a heading under this view, and room for chips on the side the stair starts from
   const sdir = (hd) => {
@@ -209,14 +222,28 @@ export default function StairsPlan({
   const u0 = sdir(startHeading);
   const base = w < NARROW ? 40 : 56;
   const pads = { l: base, r: base, t: 46, b: 46 };
-  if (u0.x > 0.5) pads.l = 140;
-  else if (u0.x < -0.5) pads.r = 140;
-  else if (u0.y < -0.5) pads.b = 96;
-  else pads.t = 96;
+  const addStart = editor.addEnds && stair.startLength === 0;
+  const addEnd = editor.addEnds && stair.endLength === 0;
+  const g0 = addStart ? GHOST + 4 : 0;
+  if (u0.x > 0.5) pads.l = 140 + g0;
+  else if (u0.x < -0.5) pads.r = 140 + g0;
+  else if (u0.y < -0.5) pads.b = 96 + g0;
+  else pads.t = 96 + g0;
+  const headDir = sdir(pieces[pieces.length - 1].h);
+  if (addEnd) {
+    if (headDir.x > 0.5) pads.r += GHOST;
+    else if (headDir.x < -0.5) pads.l += GHOST;
+    else if (headDir.y < -0.5) pads.t += GHOST;
+    else pads.b += GHOST;
+  }
 
   // The view follows the stair, not the preview: a hovered turn must never move the card under the pointer
   const b = turnedBox(boxOf(pieces), theta);
-  const { k, tx, ty } = useSteadyView(b, w, height, pads, theta);
+  // A dragged landing keeps its inner edge still, so its handle stays under the pointer
+  const heldPiece = held && pieces.find((p) => p.id === held.id);
+  const inner = (p) => (p.key === "start" ? { x: p.c.x + DIRS[p.h][0] * p.depth, y: p.c.y + DIRS[p.h][1] * p.depth } : p.c);
+  const anchor = heldPiece ? { ...turn(held.centre ? middle(heldPiece) : inner(heldPiece), theta), at: held.at } : null;
+  const { k, tx, ty } = useSteadyView(b, w, height, pads, theta, anchor);
   const S = (p) => {
     const t = turn(p, theta);
     return { x: tx + t.x * k, y: ty - t.y * k };
@@ -243,24 +270,24 @@ export default function StairsPlan({
   // Which pieces sit on top of another (a bridge), and which crossings are too low
   const bridges = new Set(crossings.filter((x) => x.ok).map((x) => x.upper.id));
   const tooLow = crossings.filter((x) => !x.ok);
-  const firstAfter = selected == null ? Infinity : pieces.findIndex((p) => p.id === `l${selected}`);
+  const firstAfter = sel ? pieces.indexOf(sel) : Infinity;
   const moving = (i) => ghost && i >= firstAfter;
 
   // Walking line: centre of every flight, around the landings
-  const walk = [{ x: 0, y: 0 }];
+  const foot = pieces[0].c;
+  const walk = [foot];
   for (const p of pieces) {
     if (p.kind === "flight") {
       const d = DIRS[p.h];
       walk.push({ x: p.c.x + d[0] * p.length, y: p.c.y + d[1] * p.length });
     } else walk.push(...(p.walk ?? []));
   }
-  const lastFlight = pieces[pieces.length - 1];
-  const dEnd = sdir(lastFlight.h);
+  const dEnd = headDir;
   const ang = Math.atan2(dEnd.y, dEnd.x);
   const tip = S(walk[walk.length - 1]);
   const head = 13;
   const arrow = `M ${tip.x} ${tip.y} L ${tip.x - head * Math.cos(ang) + (head / 1.6) * Math.sin(ang)} ${tip.y - head * Math.sin(ang) - (head / 1.6) * Math.cos(ang)} L ${tip.x - head * Math.cos(ang) - (head / 1.6) * Math.sin(ang)} ${tip.y - head * Math.sin(ang) + (head / 1.6) * Math.cos(ang)} Z`;
-  const walkKey = turns.join(",") + pieces.length + startHeading + theta;
+  const walkKey = stair.turns.join(",") + pieces.length + startHeading + theta;
 
   // Grid in plan cm: 1 m, or 5 m when 1 m would be a blur
   const gstep = k * 100 >= 14 ? 100 : k * 500 >= 14 ? 500 : 0;
@@ -276,21 +303,21 @@ export default function StairsPlan({
     for (let gy = gy0; gy <= gy1; gy += gstep) grid.push(<line key={`gy${gy}`} y1={gy} y2={gy} x1={gx0} x2={gx1} />);
   }
 
-  const sel = selected != null ? pieces.find((p) => p.id === `l${selected}`) : null;
-  const spring = { type: "spring", stiffness: 170, damping: 22 };
+  const spring = held ? { duration: 0 } : { type: "spring", stiffness: 170, damping: 22 };
 
   const piece = (p, i) => {
     const flight = p.kind === "flight";
-    const lit = highlight === p.id || (highlight === "landing" && !flight);
     const isSel = sel && sel.id === p.id;
+    const lit = !isSel && (highlight === p.id || (highlight === "landing" && !flight));
     const d = wpath(p.pts);
     const fade = moving(i) ? 0.25 : 1;
-    const pick = flight
-      ? undefined
-      : (e) => {
-          e.stopPropagation();
-          onSelect(isSel ? null : p.index);
-        };
+    const pick =
+      flight && !editor.canPickFlight
+        ? undefined
+        : (e) => {
+            e.stopPropagation();
+            select(isSel ? null : p.id);
+          };
     return (
       <motion.g key={p.id} animate={{ opacity: fade }} transition={{ duration: 0.2 }}>
         {bridges.has(p.id) && <motion.path animate={{ d }} initial={false} transition={spring} transform={`translate(${shadow.x} ${shadow.y})`} fill="#000" />}
@@ -303,8 +330,9 @@ export default function StairsPlan({
           strokeWidth={isSel ? 5 : 3}
           strokeLinejoin="miter"
           vectorEffect="non-scaling-stroke"
-          className={flight ? "" : "cursor-pointer"}
+          className={pick ? "cursor-pointer" : ""}
           onClick={pick}
+          data-piece={p.id}
           onMouseEnter={() => onHighlight?.(p.id)}
           onMouseLeave={() => onHighlight?.(null)}
         />
@@ -313,7 +341,7 @@ export default function StairsPlan({
         {lit && <path d={d} fill={HL} fillOpacity="0.22" stroke={HL} strokeWidth="3" vectorEffect="non-scaling-stroke" pointerEvents="none" />}
         {/* step lines */}
         {flight &&
-          Array.from({ length: Math.max(0, p.risers - 2) }, (_, j) => {
+          Array.from({ length: Math.max(0, p.risers - (stair.topTread > 0 ? 1 : 2)) }, (_, j) => {
             const st = (j + 1) * stair.tread;
             const dd = DIRS[p.h];
             const n = DIRS[(p.h + 1) % 4];
@@ -321,19 +349,39 @@ export default function StairsPlan({
             const z = { x: p.c.x + dd[0] * st - (n[0] * width) / 2, y: p.c.y + dd[1] * st - (n[1] * width) / 2 };
             return <motion.line key={j} initial={false} animate={{ x1: a.x, y1: a.y, x2: z.x, y2: z.y }} transition={spring} stroke="#000" strokeWidth="1.5" vectorEffect="non-scaling-stroke" pointerEvents="none" />;
           })}
+        {/* the top tread, when it is the one being talked about */}
+        {flight && highlight === "toptread" && stair.topTread > 0 && (
+          <path
+            d={wpath(
+              [
+                [p.length - stair.topTread, -1],
+                [p.length, -1],
+                [p.length, 1],
+                [p.length - stair.topTread, 1],
+              ].map(([u, t]) => ({ x: p.c.x + DIRS[p.h][0] * u + (DIRS[(p.h + 1) % 4][0] * t * width) / 2, y: p.c.y + DIRS[p.h][1] * u + (DIRS[(p.h + 1) % 4][1] * t * width) / 2 }))
+            )}
+            fill={HL}
+            fillOpacity="0.35"
+            stroke={HL}
+            strokeWidth="3"
+            vectorEffect="non-scaling-stroke"
+            pointerEvents="none"
+          />
+        )}
       </motion.g>
     );
   };
 
   // ---- Chips: only the ones that fit; the start and the top always ----
-  const o = S({ x: 0, y: 0 });
+  const o = S(foot);
+  const past = { x: tip.x + dEnd.x * (addEnd ? GHOST + 4 : 0), y: tip.y + dEnd.y * (addEnd ? GHOST + 4 : 0) };
   const horizontal = Math.abs(u0.x) > 0.5;
   const halfW = (width / 2) * k;
   const nrm = { x: -u0.y, y: u0.x };
-  const bc = { x: o.x - u0.x * 16, y: o.y - u0.y * 16 }; // the width bracket, just behind the start
-  const widthLabel = horizontal ? { x: o.x - u0.x * 40, y: o.y } : { x: o.x, y: o.y - u0.y * 32 };
-  const startChip = horizontal ? { x: o.x - u0.x * 100, y: o.y } : { x: o.x, y: o.y - u0.y * 62 };
-  const topChip = Math.abs(dEnd.x) > 0.5 ? { x: tip.x + dEnd.x * (14 + chipWidth(fmtLevel(levels.top)) / 2), y: tip.y } : { x: tip.x, y: tip.y + dEnd.y * 26 };
+  const bc = { x: o.x - u0.x * (16 + g0), y: o.y - u0.y * (16 + g0) }; // the width bracket, just behind the start
+  const widthLabel = horizontal ? { x: o.x - u0.x * (40 + g0), y: o.y } : { x: o.x, y: o.y - u0.y * (32 + g0) };
+  const startChip = horizontal ? { x: o.x - u0.x * (100 + g0), y: o.y } : { x: o.x, y: o.y - u0.y * (62 + g0) };
+  const topChip = Math.abs(dEnd.x) > 0.5 ? { x: past.x + dEnd.x * (14 + chipWidth(fmtLevel(levels.top)) / 2), y: past.y } : { x: past.x, y: past.y + dEnd.y * 22 };
   const clampX = (x, cw) => Math.max(cw / 2 + 3, Math.min(w - cw / 2 - 3, x));
   const clampY = (y) => Math.max(13, Math.min(height - 13, y));
 
@@ -350,7 +398,7 @@ export default function StairsPlan({
   };
   const editBase = (e) => {
     e.stopPropagation();
-    onSelect(null);
+    select(null);
     setEditing("base");
   };
   put({ key: "bottom", ...startChip, text: fmtLevel(levels.base), onClick: editBase, label: "Change the level at the bottom" }, true);
@@ -366,12 +414,14 @@ export default function StairsPlan({
   // Inside the piece when it fits there; else just beside it, step counts on one side and
   // levels on the other, where the drawing is empty.
   const pieceBoxes = pieces.map((p) => sbox(p.box));
+  const busy = new Set(sel ? [sel.id] : []); // the piece in hand shows its handles instead of its labels
   const free = (x, y, cw) => pieceBoxes.every((q) => x + cw / 2 < q.x0 - 2 || x - cw / 2 > q.x1 + 2 || y + 10 < q.y0 - 2 || y - 10 > q.y1 + 2);
   const putNear = (p, bx, chip, sideSign) => {
     const cw = chipWidth(chip.text);
     const cx = (bx.x0 + bx.x1) / 2;
     const cy = (bx.y0 + bx.y1) / 2;
-    if (bx.x1 - bx.x0 >= cw + 4 && bx.y1 - bx.y0 >= 22) return put({ ...chip, x: cx, y: cy });
+    const lift = chip.lift ?? 0; // room left under the level for the flow arrow
+    if (bx.x1 - bx.x0 >= cw + 4 && bx.y1 - bx.y0 >= 22 + lift * 2) return put({ ...chip, x: cx, y: cy - lift });
     const n = sdir((p.h + 1) % 4); // the walker's left, on screen
     for (const sg of [sideSign, -sideSign]) {
       const reach = Math.abs(n.x) > 0.5 ? (bx.x1 - bx.x0) / 2 + cw / 2 + 6 : (bx.y1 - bx.y0) / 2 + 16;
@@ -381,22 +431,103 @@ export default function StairsPlan({
     }
     return undefined;
   };
+  const back = (p) => {
+    const d = sdir(p.h);
+    return (Math.atan2(-d.y, -d.x) * 180) / Math.PI;
+  };
+  // Flow arrows come first and always show; on a roomy landing the level sits above its arrow
+  const arrows = [];
+  if (stair.slope > 0)
+    pieces.forEach((p, i) => {
+      if (p.kind !== "landing" || (sel === p && tool === "flow")) return;
+      const bx = pieceBoxes[i];
+      const m = S(middle(p));
+      const least = Math.min(bx.x1 - bx.x0, bx.y1 - bx.y0);
+      const roomy = bx.y1 - bx.y0 >= 58 && bx.x1 - bx.x0 >= 48;
+      const y = roomy ? m.y + 13 + 6 * Math.abs(Math.sin(((back(p) + p.flow) * Math.PI) / 180)) : m.y;
+      const size = Math.max(9, Math.min(15, least * 0.3));
+      const text = bx.x1 - bx.x0 >= 118 && roomy ? `${stair.slope}%` : null;
+      arrows.push({ p, x: text ? m.x - 14 : m.x, y, size, text, hit: Math.max(20, Math.min(40, least * 0.5)), roomy });
+      placed.push({ x: m.x, y, w: text ? 74 : size * 2 + 8 });
+    });
+  const lifted = new Set(arrows.filter((q) => q.roomy).map((q) => q.p.id));
+  // when there is no room for all: levels before step counts
   pieces.forEach((p, i) => {
-    if (p.kind === "flight") putNear(p, pieceBoxes[i], { key: `n-${p.id}`, text: `${p.risers}`, tone: "dark" }, -1);
-    else putNear(p, pieceBoxes[i], { key: `lv-${p.id}`, text: fmtLevel(levels.flights[p.index + 1]) }, 1);
+    if (p.kind === "landing" && !busy.has(p.id)) putNear(p, pieceBoxes[i], { key: `lv-${p.id}`, text: fmtLevel(levels.base + p.z0), lift: lifted.has(p.id) ? 12 : 0 }, 1);
   });
+  pieces.forEach((p, i) => {
+    if (p.kind === "flight" && !busy.has(p.id)) putNear(p, pieceBoxes[i], { key: `n-${p.id}`, text: `${p.risers}`, tone: "dark" }, -1);
+  });
+
+  // ---- Handles: one kind at a time, the same size on screen at any zoom ----
+  const dial = sel?.kind === "landing" && tool === "flow" && landing?.tools.includes("flow") ? S(middle(sel)) : null;
+  const hold = (id, centre) => ({
+    onBegin: () => {
+      const p = pieces.find((q) => q.id === id);
+      setHeld({ id, centre, at: S(centre ? middle(p) : inner(p)), card });
+      landing.drag.onBegin();
+    },
+    onCommit: () => {
+      setHeld(null);
+      landing.drag.onCommit();
+    },
+    onCancel: () => {
+      setHeld(null);
+      landing.drag.onCancel();
+    },
+  });
+  let grip = null;
+  if (sel?.kind === "landing" && !dial && tool !== "turn") {
+    const out = sel.key === "start" ? -1 : 1;
+    const d = sdir(sel.h);
+    const edge = sel.key === "start" ? sel.c : { x: sel.c.x + DIRS[sel.h][0] * sel.depth, y: sel.c.y + DIRS[sel.h][1] * sel.depth };
+    const e = S(edge);
+    // a U landing's far edge is twice as wide; take its middle
+    const m = S(middle(sel));
+    grip = { x: Math.abs(d.x) > 0.5 ? e.x : m.x, y: Math.abs(d.x) > 0.5 ? m.y : e.y, dir: { x: d.x * out, y: d.y * out } };
+  }
 
   // ---- The landing card, beside the landing and off the stair ----
   const [cardRef, cardSize] = useMeasure({ w: 240, h: 120 });
   let card = null;
   if (sel) {
-    const target = sbox(sel.box);
-    // what comes after the landing is what a turn moves: keep that in sight above all
-    const weight = (p) => (p.id === `f${sel.index + 1}` ? 6 : p.id === `f${sel.index}` ? 1.5 : pieces.indexOf(p) > firstAfter ? 3 : 0.6);
-    const obstacles = pieces.filter((p) => p.id !== sel.id).map((p) => ({ ...sbox(p.box), weight: weight(p) }));
-    card = placeCard(target, obstacles, { w, h: height }, cardSize, side.current);
+    let target = sbox(sel.box);
+    const reach = DIAL_R + 4;
+    if (dial) target = { x0: Math.min(target.x0, dial.x - reach), x1: Math.max(target.x1, dial.x + reach), y0: Math.min(target.y0, dial.y - reach), y1: Math.max(target.y1, dial.y + reach) };
+    // what comes after a landing is what a turn moves: keep that in sight above all
+    const weight = (i) => (i === firstAfter + 1 ? 6 : i === firstAfter - 1 ? 1.5 : i > firstAfter ? 3 : 0.6);
+    const obstacles = pieces.map((p, i) => ({ ...sbox(p.box), weight: weight(i), p })).filter((q) => q.p !== sel);
+    const a = dial && ((back(sel) + sel.flow) * Math.PI) / 180;
+    const knob = dial ? { x: dial.x + Math.cos(a) * GRIP_R, y: dial.y + Math.sin(a) * GRIP_R } : grip;
+    if (knob) obstacles.push({ x0: knob.x - 24, x1: knob.x + 24, y0: knob.y - 24, y1: knob.y + 24, weight: 20 });
+    // on a phone the card is as wide as the drawing: it goes right under it instead of over the stair
+    card = narrow ? { x: null, y: null } : (held?.card ?? placeCard(target, obstacles, { w, h: height }, cardSize, side.current));
     side.current = card.side;
   }
+
+  const docked = card && card.x == null;
+  let cardEl = null;
+  if (sel && landing)
+    cardEl = (
+      <LandingCard
+        key={`card-${sel.id}`}
+        ref={cardRef}
+        x={card.x}
+        y={card.y}
+        title={landingName(sel.key)}
+        level={fmtLevel(levels.base + sel.z0)}
+        edit={landing}
+        canTurn={!landing.end}
+        iconRot={srot(sel.h)}
+        flowRot={back(sel)}
+        preview={preview}
+        onPreview={setPreview}
+        faded={Boolean(held)}
+        onClose={() => select(null)}
+      />
+    );
+  else if (sel && flightEdit)
+    cardEl = <FlightCard key={`card-${sel.id}`} ref={cardRef} x={card.x} y={card.y} title={`Flight ${sel.key + 1}`} level={`${fmtLevel(levels.base + sel.z0)} → ${fmtLevel(levels.base + sel.z1)}`} edit={flightEdit} onClose={() => select(null)} />;
 
   // the small editors open beside what they change, off the stair
   const pieceObstacles = pieces.map((p) => ({ ...sbox(p.box), weight: 2 }));
@@ -406,14 +537,15 @@ export default function StairsPlan({
   };
 
   return (
+    <div className="grid min-w-0 gap-2">
     <div
       className="relative w-full min-w-0 bg-lime-50 border-4 border-black shadow-[4px_4px_0px_#000] overflow-hidden"
       onClick={() => {
-        if (selected != null) onSelect(null);
+        if (sel) select(null);
         setEditing(null);
       }}
     >
-      <div ref={ref} className="h-[420px] sm:h-[440px] w-full">
+      <div ref={ref} className="h-[480px] sm:h-[440px] w-full">
         <svg width={w} height={height} className="block max-w-full" role="img" aria-label="The stair from above">
           <defs>
             {/* hatches in cm, sized so they look the same at any zoom */}
@@ -490,7 +622,7 @@ export default function StairsPlan({
           <motion.path key={`head-${walkKey}`} d={arrow} fill="#000" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.6 }} pointerEvents="none" />
           <circle cx={o.x} cy={o.y} r="6" fill="#000" pointerEvents="none" />
           {pieces
-            .filter((p) => p.kind === "flight" && p.length * k > 26)
+            .filter((p) => p.kind === "flight" && p.length * k > 26 && !(stair.topTread > 0 && p.length * k < 70))
             .map((p) => {
               const dd = DIRS[p.h];
               const q = S({ x: p.c.x + dd[0] * p.length * 0.78, y: p.c.y + dd[1] * p.length * 0.78 });
@@ -514,6 +646,44 @@ export default function StairsPlan({
               <path key={`g-${p.id}`} d={path(p.pts)} fill="#c026d3" fillOpacity="0.08" stroke={HL} strokeWidth="2.5" strokeDasharray="7 5" pointerEvents="none" />
             ))}
 
+          {/* Room for a landing at either end */}
+          {[
+            { key: "start", on: addStart, at: o, dir: { x: -u0.x, y: -u0.y } },
+            { key: "end", on: addEnd, at: tip, dir: dEnd },
+          ]
+            .filter((g) => g.on)
+            .map((g) => {
+              const across = Math.max(36, halfW * 2);
+              const flat = Math.abs(g.dir.x) > 0.5;
+              const cx = g.at.x + g.dir.x * (GHOST / 2 + 3);
+              const cy = g.at.y + g.dir.y * (GHOST / 2 + 3);
+              const gw = flat ? GHOST - 2 : across;
+              const gh = flat ? across : GHOST - 2;
+              return (
+                <g
+                  key={g.key}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Add a landing at the ${g.key}`}
+                  className="group cursor-pointer outline-none"
+                  data-add={g.key}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    editor.onAddEnd(g.key);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key !== "Enter" && e.key !== " ") return;
+                    e.preventDefault();
+                    editor.onAddEnd(g.key);
+                  }}
+                >
+                  <title>{`Add a landing at the ${g.key}`}</title>
+                  <rect x={cx - gw / 2} y={cy - gh / 2} width={gw} height={gh} fill="#f7fee7" stroke="#000" strokeWidth="2" strokeDasharray="6 4" className="transition-colors duration-200 group-hover:fill-lime-300 group-focus-visible:fill-lime-300" />
+                  <path d={`M ${cx - 7} ${cy} H ${cx + 7} M ${cx} ${cy - 7} V ${cy + 7}`} stroke="#000" strokeWidth="3" />
+                </g>
+              );
+            })}
+
           {/* Width, across the bottom of the first flight: tap to change it */}
           {(() => {
             const lit = highlight === "width" || editing === "width";
@@ -536,7 +706,7 @@ export default function StairsPlan({
                   aria-label="Change the stair's width"
                   onClick={(e) => {
                     e.stopPropagation();
-                    onSelect(null);
+                    select(null);
                     setEditing("width");
                   }}
                   onMouseEnter={() => onHighlight?.("width")}
@@ -558,32 +728,41 @@ export default function StairsPlan({
               {ch.text}
             </Chip>
           ))}
+
+          {/* Which way each landing drains: a sign at rest; tap it for the dial */}
+          {arrows.map((q) => (
+            <FlowArrow
+              key={`fl-${q.p.id}`}
+              x={q.x}
+              y={q.y}
+              deg={back(q.p) + q.p.flow}
+              size={q.size}
+              text={q.text}
+              hit={q.hit}
+              label={`${landingName(q.p.key)}: water runs ${flowText(q.p.flow).toLowerCase()}`}
+              onPick={(e) => {
+                e.stopPropagation();
+                select(q.p.id, "flow");
+              }}
+            />
+          ))}
+
+          {/* the numbers, live, while a handle moves */}
+          {held && landing && (
+            <Readout x={(dial ?? grip).x} y={(dial ?? grip).y - (dial ? 90 : 34)} w={w} water={Boolean(dial)}>
+              {dial ? `${flowText(landing.flow)} · ${landing.slope}% · ${landing.rise < -0.05 ? "−" : "+"}${Math.abs(landing.rise).toFixed(1)} cm` : landing.goes ? "Let go to remove" : `${(landing.length / 100).toFixed(2)} m`}
+            </Readout>
+          )}
         </svg>
       </div>
 
+      {grip && landing && (
+        <LengthHandle x={grip.x} y={grip.y} dir={grip.dir} cm={landing.length} pxPerCm={k} min={landing.minLength} onLength={landing.onLength} label={landingName(sel.key)} drag={hold(sel.id, false)} />
+      )}
+      {dial && landing && <FlowDial x={dial.x} y={dial.y} down={back(sel)} angle={landing.flow} onAngle={landing.onFlow} label={landingName(sel.key)} drag={hold(sel.id, true)} />}
+
       <AnimatePresence>
-        {sel && card && (
-          <LandingCard
-            key={`card-${sel.id}`}
-            ref={cardRef}
-            x={card.x}
-            y={card.y}
-            index={sel.index}
-            level={fmtLevel(levels.flights[sel.index + 1])}
-            turn={turns[sel.index]}
-            iconRot={srot(sel.h)}
-            onTurn={(t) => landing.onTurn(sel.index, t)}
-            preview={preview}
-            onPreview={setPreview}
-            length={stair.landingLengths[sel.index]}
-            own={!stair.landingAuto[sel.index]}
-            onLength={(v) => landing.onLength(sel.index, v)}
-            onOwn={(v) => landing.onOwn(sel.index, v)}
-            minLength={landing.minLength(sel.index)}
-            filling={landing.filling}
-            onClose={() => onSelect(null)}
-          />
-        )}
+        {!docked && cardEl}
         {editing === "width" && (
           <Floating key="width" {...editAt(widthLabel, { w: 138, h: 44 })} label="Stair width">
             <MiniStepper label="stair width" cm={width} onChange={onWidth} min={50} />
@@ -601,15 +780,14 @@ export default function StairsPlan({
       {footprint && (
         <div className="pointer-events-none absolute bottom-2 right-2 border-2 border-black bg-white px-1.5 py-0.5 font-mono text-[10px] font-black">{footprint}</div>
       )}
-      {showHint && selected == null && !editing && pieces.some((p) => p.kind === "landing") && (
-        <div className="pointer-events-none absolute top-2 left-2 border-2 border-black bg-white px-1.5 py-0.5 text-[10px] font-black uppercase">Tap a landing</div>
+      {showHint && !sel && !editing && pieces.some((p) => p.kind === "landing") && (
+        <div className="pointer-events-none absolute top-2 left-2 border-2 border-black bg-white px-1.5 py-0.5 text-[10px] font-black uppercase">{editor.canPickFlight ? "Tap a landing, a flight or a blue arrow" : "Tap a landing"}</div>
       )}
       {minHeadroom != null && crossings.length > 0 && (
         <div className="pointer-events-none absolute top-2 right-2 border-2 border-black bg-white px-1.5 py-0.5 text-[10px] font-black uppercase">Headroom ≥ {(minHeadroom / 100).toFixed(2)} m</div>
       )}
     </div>
+    <AnimatePresence>{docked && cardEl}</AnimatePresence>
+    </div>
   );
 }
-
-/** Screen rotation of an "up" arrow for headings E, N, W, S, on an unturned plan. */
-export const DIR_ROT = [90, 0, -90, 180];

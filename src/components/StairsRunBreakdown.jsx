@@ -2,16 +2,16 @@ import React, { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { ChevronRight } from "lucide-react";
 import { TURN_LABELS, fmtLevel } from "@/lib/stairPlan";
-import { fmtCm, fmtM } from "@/lib/stairs";
+import { fmtCm, fmtM2 } from "@/lib/stairs";
 import { TurnIcon } from "@/components/StairsPlan";
 
 /**
  * The stair piece by piece, folded to one line until you want it.
  * Hovering a row lights the piece up in the plan.
  */
-export default function StairsRunBreakdown({ stair, pieces, levels, highlight, onHighlight, width }) {
+export default function StairsRunBreakdown({ stair, pieces, levels, highlight, onHighlight }) {
   const [open, setOpen] = useState(false);
-  const { riser, tread } = stair;
+  const { riser, tread, width, topTread } = stair;
   const flights = stair.flights.length;
 
   return (
@@ -34,7 +34,6 @@ export default function StairsRunBreakdown({ stair, pieces, levels, highlight, o
             {pieces.map((p) => {
               const on = highlight === p.id;
               const flight = p.kind === "flight";
-              const from = flight ? levels.flights[p.index] : levels.flights[p.index + 1];
               return (
                 <li
                   key={p.id}
@@ -43,12 +42,12 @@ export default function StairsRunBreakdown({ stair, pieces, levels, highlight, o
                   className={`grid grid-cols-[2rem_minmax(0,1fr)_auto] sm:grid-cols-[2rem_minmax(0,1fr)_6rem_7.5rem] items-center gap-2 px-3 py-1.5 border-b-2 border-lime-200 last:border-b-0 ${on ? "bg-fuchsia-100" : flight ? "bg-white" : "bg-lime-50"}`}
                 >
                   <span className={`text-xs font-black ${on ? "text-fuchsia-700" : flight ? "text-black" : "text-lime-700"}`}>
-                    {flight ? "F" : "L"}
-                    {p.index + 1}
+                    {flight ? `F${p.key + 1}` : p.key === "start" ? "In" : p.key === "end" ? "Out" : `L${p.key + 1}`}
                   </span>
                   {flight ? (
                     <span className="truncate font-bold">
                       {p.risers} × {fmtCm(riser)}/{fmtCm(tread)}
+                      {topTread > 0 && ` +${fmtCm(topTread)}`}
                     </span>
                   ) : (
                     <span className="flex min-w-0 items-center gap-1.5 truncate font-bold" title={TURN_LABELS[p.turn]}>
@@ -57,9 +56,9 @@ export default function StairsRunBreakdown({ stair, pieces, levels, highlight, o
                     </span>
                   )}
                   <span className="whitespace-nowrap text-right font-bold text-lime-800">
-                    {flight ? fmtM(p.length) : p.turn === "straight" ? fmtM(p.depth) : p.turn.startsWith("u") ? `${fmtM(p.depth)}×${fmtM(width * 2)}` : `${fmtM(p.depth)}×${fmtM(width)}`} m
+                    {flight ? fmtM2(p.length) : p.turn === "straight" ? fmtM2(p.depth) : p.turn.startsWith("u") ? `${fmtM2(p.depth)}×${fmtM2(width * 2)}` : `${fmtM2(p.depth)}×${fmtM2(width)}`} m
                   </span>
-                  <span className="hidden sm:block whitespace-nowrap text-right text-xs font-bold">{flight ? `${fmtLevel(from)}→${fmtLevel(from + p.risers * riser)}` : fmtLevel(from)}</span>
+                  <span className="hidden sm:block whitespace-nowrap text-right text-xs font-bold">{flight || p.slope > 0 ? `${fmtLevel(levels.base + p.z0)}→${fmtLevel(levels.base + p.z1)}` : fmtLevel(levels.base + p.z0)}</span>
                 </li>
               );
             })}
@@ -68,7 +67,7 @@ export default function StairsRunBreakdown({ stair, pieces, levels, highlight, o
       </AnimatePresence>
       {/* totals that the folded line does not already say */}
       <span className="sr-only">
-        {flights} flights, rise {fmtM(stair.rise)} m, run {fmtM(stair.run)} m
+        {flights} flights, rise {fmtM2(stair.rise)} m, run {fmtM2(stair.run)} m
       </span>
     </div>
   );

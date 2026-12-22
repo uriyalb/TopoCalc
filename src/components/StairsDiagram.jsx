@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence } from "framer-motion";
-import { fmtCm, fmtM } from "@/lib/stairs";
+import { fmtCm, fmtM2 } from "@/lib/stairs";
 import { fmtLevel } from "@/lib/stairPlan";
-import { LandingCard, placeCard, useMeasure } from "@/components/StairsLandingCard";
+import { landingName, profileLine } from "@/lib/stairProfile";
+import { LandingCard, FlightCard, placeCard, useMeasure } from "@/components/StairsLandingCard";
+import { FlowArrow, LengthHandle, flowText } from "@/components/StairsHandles";
 
 const PERSON_CM = 175;
 const HL = "#c026d3"; // highlight colour for the term being explained
@@ -55,70 +57,74 @@ const Label = ({ x, y, children, anchor = "middle", color = "#000", size = 11 })
   </text>
 );
 
+/** The "+" that adds a landing at one end. */
+function AddEnd({ x, y, w, end, onAdd }) {
+  return (
+    <g
+      role="button"
+      tabIndex={0}
+      aria-label={`Add a landing at the ${end}`}
+      className="group cursor-pointer outline-none"
+      data-add={end}
+      onClick={(e) => {
+        e.stopPropagation();
+        onAdd(end);
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        onAdd(end);
+      }}
+    >
+      <title>{`Add a landing at the ${end}`}</title>
+      <rect x={x - 22} y={y - 18} width="44" height="36" fill="transparent" />
+      <rect x={x - w / 2} y={y - 11} width={w} height="22" fill="#f7fee7" stroke="#000" strokeWidth="2" strokeDasharray="6 4" className="transition-colors duration-200 group-hover:fill-lime-300 group-focus-visible:fill-lime-300" />
+      <path d={`M ${x - 6} ${y} H ${x + 6} M ${x} ${y - 6} V ${y + 6}`} stroke="#000" strokeWidth="3" />
+    </g>
+  );
+}
+
 /**
  * Side section of the whole stair, drawn to scale with a 1.75 m figure. `flip` draws it climbing
- * to the left. Landings can be tapped to select them.
+ * to the left. `editor` says which piece is in hand and what it can change; its handle and card
+ * open right on it.
  */
-export default function StairsDiagram({ stair, landingLength, availableRun, highlight, baseLevel = 0, unfolded = false, flip = false, selected = null, onSelectLanding, landing }) {
+export default function StairsDiagram({ stair, pieces, availableRun, highlight, baseLevel = 0, unfolded = false, flip = false, editor }) {
   const [ref, width] = useWidth();
   const [cardRef, cardSize] = useMeasure({ w: 240, h: 80 });
+  const { piece: sel, landing, flight: flightEdit, select, tool } = editor;
   const side = useRef(null);
+  const [held, setHeld] = useState(null); // while a handle is dragged: the frame, and the edge kept still
+  const selId = sel?.id ?? null;
   useEffect(() => {
     side.current = null;
-  }, [selected]);
-  const { riser, tread, flights, rise, run } = stair;
+  }, [selId]);
+  const { rise, run } = stair;
 
-  const lead = 95; // lower ground before the first riser (cm)
-  const tail = 110; // upper ground after the last riser (cm)
-  const spanCm = lead + Math.max(run, availableRun ?? 0) + tail;
-  const tallCm = Math.max(rise + PERSON_CM, PERSON_CM) + 25;
-  const multi = flights.length > 1;
+  const lead = 95; // lower ground before the walk begins (cm)
+  const tail = 110; // upper ground after it ends (cm)
+  const multi = pieces.length > 1;
+  const adds = editor.addEnds && (stair.startLength === 0 || stair.endLength === 0);
   const pad = { l: 8, r: 54, t: unfolded ? 30 : 10, b: multi ? 84 : 58 };
   const maxH = Math.min(380, Math.max(240, width * 0.55)); // leaves room for the step close-up below
-  const s = Math.min((width - pad.l - pad.r) / spanCm, (maxH - pad.t - pad.b) / tallCm);
-  const height = tallCm * s + pad.t + pad.b;
-  const offset = (width - pad.l - pad.r - spanCm * s) / 2; // centre short stairs
-  const X0 = (cm) => pad.l + offset + (lead + cm) * s;
+  const fitted = () => {
+    const spanCm = lead + Math.max(run, availableRun ?? 0) + tail;
+    const tallCm = Math.max(rise + PERSON_CM, PERSON_CM) + 25;
+    const s = Math.min((width - pad.l - pad.r) / spanCm, (maxH - pad.t - pad.b) / tallCm);
+    return { s, tallCm, height: tallCm * s + pad.t + pad.b, offset: (width - pad.l - pad.r - spanCm * s) / 2, shift: 0 };
+  };
+  const inner = (p) => (p.key === "start" ? p.s1 : p.s0);
+  const heldPiece = held && pieces.find((p) => p.id === held.id);
+  const frame = heldPiece ? { ...held.frame, shift: held.frame.shift + (held.inner - inner(heldPiece)) * held.frame.s } : fitted();
+  const { s, tallCm, height } = frame;
+  const X0 = (cm) => pad.l + frame.offset + frame.shift + (lead + cm) * s;
   const X = flip ? (cm) => width - X0(cm) : X0;
   const Y = (cm) => pad.t + (tallCm - cm) * s;
 
-  // Walk the profile, remembering where each flight and landing sits.
-  const pts = [[-lead, 0], [0, 0]];
-  const landings = [];
-  const flightSpans = [];
-  let x = 0;
-  let y = 0;
-  flights.forEach((count, f) => {
-    const own = [[x, y]];
-    const x0 = x;
-    const y0 = y;
-    for (let i = 1; i <= count; i++) {
-      y += riser;
-      pts.push([x, y]);
-      own.push([x, y]);
-      if (i < count) {
-        x += tread;
-        pts.push([x, y]);
-        own.push([x, y]);
-      }
-    }
-    flightSpans.push({ id: `f${f}`, from: x0, to: x, y0, y1: y, count, pts: own });
-    if (f < flights.length - 1) {
-      const len = stair.landingLengths?.[f] ?? landingLength;
-      landings.push({ id: `l${f}`, index: f, from: x, to: x + len, y });
-      x += len;
-      pts.push([x, y]);
-    }
-  });
-  // Run, piece by piece: the chain dimension under the stair
-  const chain = [...flightSpans, ...landings].sort((a, b) => a.from - b.from);
+  const line = profileLine(pieces);
   const endX = Math.max(run, availableRun ?? 0) + tail;
-  pts.push([endX, rise]);
-  const groundY = Y(0) + 14;
-  const d =
-    `M ${X(-lead)} ${groundY} ` +
-    pts.map(([px, py]) => `L ${X(px)} ${Y(py)}`).join(" ") +
-    ` L ${X(endX)} ${groundY} Z`;
+  const groundY = Y(Math.min(0, ...line.map((q) => q.y))) + 14;
+  const d = `M ${X(-lead)} ${groundY} L ${X(-lead)} ${Y(0)} ` + line.map((q) => `L ${X(q.x)} ${Y(q.y)}`).join(" ") + ` L ${X(endX)} ${Y(rise)} L ${X(endX)} ${groundY} Z`;
 
   const over = availableRun != null && run > availableRun + 1e-6;
   const dimY = groundY + 14;
@@ -126,170 +132,253 @@ export default function StairsDiagram({ stair, landingLength, availableRun, high
   const out = flip ? -1 : 1; // the side the rise is dimensioned on
   const dimX = X(endX) + 16 * out;
   const tick = 5;
+  const span = (a, b) => ({ x0: Math.min(X(a), X(b)), x1: Math.max(X(a), X(b)) });
+  const landings = pieces.filter((p) => p.kind === "landing");
+  const flights = pieces.filter((p) => p.kind === "flight");
 
-  // The card of the selected landing: above it if it can, off the steps
-  const selL = landings.find((l) => l.index === selected);
+  // The handle on the outer edge of the landing in hand
+  let grip = null;
+  if (sel?.kind === "landing" && tool !== "flow" && tool !== "turn" && landing) {
+    const start = sel.key === "start";
+    grip = { x: X(start ? sel.s0 : sel.s1), y: Y(start ? sel.z0 : sel.z1), dir: { x: out * (start ? -1 : 1), y: 0 } };
+  }
+
+  // The card of the piece in hand: above it if it can, off the steps
   let card = null;
-  if (selL && landing) {
-    const span = (a, b) => ({ x0: Math.min(X(a), X(b)), x1: Math.max(X(a), X(b)) });
-    const target = { ...span(selL.from, selL.to), y0: Y(selL.y) - 6, y1: Y(selL.y) + 6 };
+  if (sel) {
+    const target = { ...span(sel.s0, sel.s1), y0: Y(sel.z1) - 14, y1: Y(sel.z0) + 14 };
+    const at = pieces.indexOf(sel);
     const obstacles = [
-      ...flightSpans.map((f) => ({ ...span(f.from, f.to), y0: Y(f.y1) - 4, y1: groundY, weight: f.id === `f${selected}` || f.id === `f${selected + 1}` ? 4 : 1 })),
+      ...flights.filter((f) => f !== sel).map((f) => ({ ...span(f.s0, f.s1), y0: Y(f.z1) - 4, y1: groundY, weight: Math.abs(pieces.indexOf(f) - at) === 1 ? 4 : 1 })),
       { ...span(-lead, 0), y0: Y(PERSON_CM), y1: Y(0), weight: 0.5 },
       { ...span(run, run + tail), y0: Y(rise + PERSON_CM), y1: Y(rise), weight: 0.5 },
     ];
+    if (grip) obstacles.push({ x0: grip.x - 24, x1: grip.x + 24, y0: grip.y - 24, y1: grip.y + 24, weight: 20 });
     // on a phone the section is too small to float a card in: it sits right under the drawing
-    card = width < 560 ? { x: null, y: null } : placeCard(target, obstacles, { w: width, h: height }, cardSize, side.current);
+    card = width < 560 ? { x: null, y: null } : (held?.card ?? placeCard(target, obstacles, { w: width, h: height }, cardSize, side.current));
     side.current = card.side;
   }
   const docked = card && card.x == null;
+  const level = (z) => fmtLevel(baseLevel + z);
 
-  const cardEl = selL && card && landing && (
-    <LandingCard
-      key={`card-${selL.id}`}
-      ref={cardRef}
-      x={card.x}
-      y={card.y}
-      index={selL.index}
-      level={fmtLevel(baseLevel + selL.y)}
-      length={stair.landingLengths[selL.index]}
-      own={!stair.landingAuto[selL.index]}
-      onLength={(v) => landing.onLength(selL.index, v)}
-      onOwn={(v) => landing.onOwn(selL.index, v)}
-      minLength={landing.minLength(selL.index)}
-      filling={landing.filling}
-      onClose={() => onSelectLanding(null)}
-    />
-  );
+  let cardEl = null;
+  if (sel && landing)
+    cardEl = (
+      <LandingCard key={`card-${sel.id}`} ref={cardRef} x={card.x} y={card.y} title={landingName(sel.key)} level={level(sel.z0)} edit={landing} canTurn={false} flowRot={flip ? 0 : 180} faded={Boolean(held)} onClose={() => select(null)} />
+    );
+  else if (sel && flightEdit)
+    cardEl = <FlightCard key={`card-${sel.id}`} ref={cardRef} x={card.x} y={card.y} title={`Flight ${sel.key + 1}`} level={`${level(sel.z0)} → ${level(sel.z1)}`} edit={flightEdit} onClose={() => select(null)} />;
 
   return (
     <div className="grid min-w-0 gap-2">
-    <div
-      ref={ref}
-      className="relative w-full min-w-0 bg-lime-50 border-4 border-black shadow-[4px_4px_0px_#000] overflow-hidden"
-      onClick={() => selected != null && onSelectLanding?.(null)}
-    >
-      <svg width={width} height={height} className="block max-w-full" role="img" aria-label={`Section of a stair with ${stair.steps} steps`}>
-        <defs>
-          <pattern id="stair-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-            <rect width="8" height="8" fill="#84cc16" />
-            <rect width="3" height="8" fill="#65a30d" />
-          </pattern>
-        </defs>
+      <div ref={ref} className="relative w-full min-w-0 bg-lime-50 border-4 border-black shadow-[4px_4px_0px_#000] overflow-hidden" onClick={() => sel && select(null)}>
+        <svg width={width} height={height} className="block max-w-full" role="img" aria-label={`Section of a stair with ${stair.steps} steps`}>
+          <defs>
+            <pattern id="stair-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <rect width="8" height="8" fill="#84cc16" />
+              <rect width="3" height="8" fill="#65a30d" />
+            </pattern>
+          </defs>
 
-        <path d={d} fill="url(#stair-hatch)" stroke="#000" strokeWidth="3" strokeLinejoin="miter" shapeRendering="crispEdges" />
+          <path d={d} fill="url(#stair-hatch)" stroke="#000" strokeWidth="3" strokeLinejoin="miter" />
 
-        {landings.map((l) =>
-          highlight === "landing" || highlight === l.id || selected === l.index ? (
-            <line key={`hl-${l.id}`} x1={X(l.from)} y1={Y(l.y)} x2={X(l.to)} y2={Y(l.y)} stroke={selected === l.index ? "#000" : HL} strokeWidth={selected === l.index ? 8 : 6} />
-          ) : null
-        )}
-        {/* tap a landing to select it */}
-        {onSelectLanding &&
-          landings.map((l) => (
-            <rect
-              key={`hit-${l.id}`}
-              x={Math.min(X(l.from), X(l.to))}
-              y={Y(l.y) - 22}
-              width={Math.abs(X(l.to) - X(l.from))}
-              height={Math.max(30, groundY - Y(l.y) + 22)}
-              fill={selected === l.index ? "#bef264" : "transparent"}
-              fillOpacity={selected === l.index ? 0.35 : 0}
-              className="cursor-pointer"
-              onClick={(e) => {
-                e.stopPropagation();
-                onSelectLanding(selected === l.index ? null : l.index);
-              }}
-            >
-              <title>{`Landing ${l.index + 1}`}</title>
-            </rect>
-          ))}
-        {flightSpans.map((f) =>
-          highlight === f.id ? (
-            <polyline key={`hl-${f.id}`} points={f.pts.map(([px, py]) => `${X(px)},${Y(py)}`).join(" ")} fill="none" stroke={HL} strokeWidth="6" strokeLinejoin="miter" />
-          ) : null
-        )}
+          {landings.map((l) => {
+            const on = sel === l;
+            return on || highlight === "landing" || highlight === l.id ? (
+              <line key={`hl-${l.id}`} x1={X(l.s0)} y1={Y(l.z0)} x2={X(l.s1)} y2={Y(l.z1)} stroke={on ? "#000" : HL} strokeWidth={on ? 8 : 6} />
+            ) : null;
+          })}
+          {flights.map((f) => {
+            const pts = profileLine([f]);
+            const show = (list, key) => <polyline key={key} points={list.map((q) => `${X(q.x)},${Y(q.y)}`).join(" ")} fill="none" stroke={sel === f ? "#000" : HL} strokeWidth="6" strokeLinejoin="miter" />;
+            if (sel === f || highlight === f.id) return show(pts, `hl-${f.id}`);
+            if (highlight === "toptread" && stair.topTread > 0) return show([{ x: f.s1 - stair.topTread, y: f.z1 }, { x: f.s1, y: f.z1 }], `hl-${f.id}`);
+            return null;
+          })}
 
-        {/* Level on each landing */}
-        {landings.map((l) => {
-          const lx = X((l.from + l.to) / 2);
-          const ly = Y(l.y);
-          return (
-            <g key={`lv-${l.id}`}>
-              <path d={`M ${lx - 4} ${ly - 9} L ${lx + 4} ${ly - 9} L ${lx} ${ly - 3} Z`} fill={highlight === l.id ? HL : "#000"} />
-              <Label x={lx} y={ly - 13} size={10} color={highlight === l.id ? HL : "#000"}>
-                {fmtLevel(baseLevel + l.y)}
+          {/* tap a landing (or, in detail, a flight) to change it */}
+          {pieces
+            .filter((p) => p.kind === "landing" || editor.canPickFlight)
+            .map((p) => {
+              const b = span(p.s0, p.s1);
+              const top = Y(p.z1) - 22;
+              return (
+                <rect
+                  key={`hit-${p.id}`}
+                  x={b.x0}
+                  y={top}
+                  width={b.x1 - b.x0}
+                  height={Math.max(30, groundY - top)}
+                  fill={sel === p ? "#bef264" : "transparent"}
+                  fillOpacity={sel === p ? 0.35 : 0}
+                  className="cursor-pointer"
+                  data-piece={p.id}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    select(sel === p ? null : p.id);
+                  }}
+                >
+                  <title>{p.kind === "landing" ? landingName(p.key) : `Flight ${p.key + 1}`}</title>
+                </rect>
+              );
+            })}
+
+          {/* Level on each landing, where the flight below arrives */}
+          {landings
+            .filter((l) => l !== sel)
+            .map((l) => {
+              const mid = (l.s0 + l.s1) / 2;
+              const lx = X(mid);
+              const ly = Y((l.z0 + l.z1) / 2);
+              const colour = highlight === l.id ? HL : "#000";
+              return (
+                <g key={`lv-${l.id}`} pointerEvents="none">
+                  <path d={`M ${lx - 4} ${ly - 9} L ${lx + 4} ${ly - 9} L ${lx} ${ly - 3} Z`} fill={colour} />
+                  <Label x={lx} y={ly - 13} size={10} color={colour}>
+                    {level(l.z0)}
+                  </Label>
+                </g>
+              );
+            })}
+          {/* Its fall along the walk, on the body under it. The angle itself is turned on the plan. */}
+          {stair.slope > 0 &&
+            landings.map((l) => {
+              const along = Math.cos((l.flow * Math.PI) / 180);
+              const px = (l.s1 - l.s0) * s;
+              if (px < 34) return null;
+              const sideways = Math.abs(along) < 0.05;
+              const x = X((l.s0 + l.s1) / 2);
+              const y = Math.min(groundY - 4, Y(Math.min(l.z0, l.z1)) + 20);
+              const w = Math.min(px - 6, px >= 84 ? 78 : 34);
+              return (
+                <g key={`fl-${l.id}`}>
+                  <rect x={x - w / 2} y={y - 10} width={w} height="20" fill="#f0f9ff" pointerEvents="none" />
+                  {sideways ? (
+                    <circle cx={px >= 84 ? x - 22 : x} cy={y} r="5" fill="none" stroke="#0369a1" strokeWidth="3" pointerEvents="none" />
+                  ) : (
+                    <FlowArrow
+                      x={px >= 84 ? x - 20 : x}
+                      y={y}
+                      deg={along > 0 === !flip ? 180 : 0}
+                      size={11}
+                      hit={28}
+                      label={`${landingName(l.key)}: water runs ${flowText(l.flow).toLowerCase()}`}
+                      onPick={(e) => {
+                        e.stopPropagation();
+                        select(l.id, "flow");
+                      }}
+                    />
+                  )}
+                  {px >= 84 && (
+                    <text x={x + 16} y={y + 4} textAnchor="middle" fontSize="11" fontWeight="900" fill="#0369a1" pointerEvents="none">
+                      {stair.slope}%
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+
+          {/* Scale figures: one at the bottom, a ghost at the top */}
+          <g pointerEvents="none">
+            <Person x={X(-lead / 2)} y={Y(0)} s={s} />
+            <Person x={X(run + tail / 2)} y={Y(rise)} s={s} ghost />
+            <Label x={X(-lead / 2)} y={Y(PERSON_CM) - 6} size={10}>1.75 m</Label>
+          </g>
+
+          {/* Available run limit */}
+          {availableRun != null && (
+            <g pointerEvents="none">
+              <line x1={X(availableRun)} y1={pad.t} x2={X(availableRun)} y2={groundY} stroke={over ? "#dc2626" : "#000"} strokeWidth="2" strokeDasharray="6 5" />
+              <Label x={X(availableRun) - 6 * out} y={pad.t + 12} anchor={flip ? "start" : "end"} color={over ? "#dc2626" : "#000"} size={10}>
+                Limit {fmtM2(availableRun)} m
               </Label>
             </g>
-          );
-        })}
+          )}
 
-        {/* Scale figures: one at the bottom, a ghost at the top */}
-        <Person x={X(-lead / 2)} y={Y(0)} s={s} />
-        <Person x={X(run + tail / 2)} y={Y(rise)} s={s} ghost />
-        <Label x={X(-lead / 2)} y={Y(PERSON_CM) - 6} size={10}>1.75 m</Label>
-
-        {/* Available run limit */}
-        {availableRun != null && (
-          <g>
-            <line x1={X(availableRun)} y1={pad.t} x2={X(availableRun)} y2={groundY} stroke={over ? "#dc2626" : "#000"} strokeWidth="2" strokeDasharray="6 5" />
-            <Label x={X(availableRun) - 6 * out} y={pad.t + 12} anchor={flip ? "start" : "end"} color={over ? "#dc2626" : "#000"} size={10}>
-              Limit {fmtM(availableRun)} m
-            </Label>
-          </g>
-        )}
-
-        {/* Run: each flight and landing, then the total */}
-        {multi &&
-          chain.map((c) => {
-            const on = highlight === c.id;
-            const wide = (c.to - c.from) * s > 34;
-            return (
-              <g key={`ch-${c.id}`}>
-                <g {...dim(on)}>
-                  <line x1={X(c.from)} y1={dimY} x2={X(c.to)} y2={dimY} />
-                  <line x1={X(c.from)} y1={dimY - tick} x2={X(c.from)} y2={dimY + tick} />
-                  <line x1={X(c.to)} y1={dimY - tick} x2={X(c.to)} y2={dimY + tick} />
+          {/* Run: each flight and landing, then the total */}
+          {multi &&
+            pieces.map((c) => {
+              const on = highlight === c.id || sel === c;
+              const wide = (c.s1 - c.s0) * s > 30;
+              return (
+                <g key={`ch-${c.id}`}>
+                  <g {...dim(on)}>
+                    <line x1={X(c.s0)} y1={dimY} x2={X(c.s1)} y2={dimY} />
+                    <line x1={X(c.s0)} y1={dimY - tick} x2={X(c.s0)} y2={dimY + tick} />
+                    <line x1={X(c.s1)} y1={dimY - tick} x2={X(c.s1)} y2={dimY + tick} />
+                  </g>
+                  {wide && (
+                    <Label x={X((c.s0 + c.s1) / 2)} y={dimY + 14} size={10} color={on ? HL : "#000"}>
+                      {fmtM2(c.s1 - c.s0)}
+                    </Label>
+                  )}
                 </g>
-                {wide && (
-                  <Label x={X((c.from + c.to) / 2)} y={dimY + 14} size={10} color={on ? HL : "#000"}>
-                    {fmtM(c.to - c.from)}
-                  </Label>
-                )}
-              </g>
-            );
-          })}
-        <g {...dim(highlight === "run")}>
-          <line x1={X(0)} y1={totalY} x2={X(run)} y2={totalY} />
-          <line x1={X(0)} y1={totalY - tick} x2={X(0)} y2={totalY + tick} />
-          <line x1={X(run)} y1={totalY - tick} x2={X(run)} y2={totalY + tick} />
-        </g>
-        <Label x={X(run / 2)} y={totalY + 16} color={over ? "#dc2626" : "#000"}>Run {fmtM(run)} m</Label>
+              );
+            })}
+          <g {...dim(highlight === "run")}>
+            <line x1={X(0)} y1={totalY} x2={X(run)} y2={totalY} />
+            <line x1={X(0)} y1={totalY - tick} x2={X(0)} y2={totalY + tick} />
+            <line x1={X(run)} y1={totalY - tick} x2={X(run)} y2={totalY + tick} />
+          </g>
+          <Label x={X(run / 2)} y={totalY + 16} color={over ? "#dc2626" : "#000"}>Run {fmtM2(run)} m</Label>
 
-        {/* Rise dimension */}
-        <g {...dim(highlight === "rise")}>
-          <line x1={dimX} y1={Y(0)} x2={dimX} y2={Y(rise)} />
-          <line x1={dimX - tick} y1={Y(0)} x2={dimX + tick} y2={Y(0)} />
-          <line x1={dimX - tick} y1={Y(rise)} x2={dimX + tick} y2={Y(rise)} />
-        </g>
-        <text
-          transform={`translate(${dimX + 16 * out} ${(Y(0) + Y(rise)) / 2}) rotate(-90)`}
-          textAnchor="middle"
-          fontSize="11"
-          fontWeight="900"
-          style={{ textTransform: "uppercase", letterSpacing: "0.04em" }}
-        >
-          Rise {fmtM(rise)} m
-        </text>
-      </svg>
-      <AnimatePresence>{!docked && cardEl}</AnimatePresence>
-      {unfolded && (
-        <span className={`pointer-events-none absolute top-2 ${flip ? "right-2" : "left-2"} border-2 border-black bg-white px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-black`} title="The turns are straightened out so every flight and landing reads in one line">
-          Unfolded along the walking line
-        </span>
-      )}
-    </div>
-    <AnimatePresence>{docked && cardEl}</AnimatePresence>
+          {/* Rise dimension */}
+          <g {...dim(highlight === "rise")}>
+            <line x1={dimX} y1={Y(0)} x2={dimX} y2={Y(rise)} />
+            <line x1={dimX - tick} y1={Y(0)} x2={dimX + tick} y2={Y(0)} />
+            <line x1={dimX - tick} y1={Y(rise)} x2={dimX + tick} y2={Y(rise)} />
+          </g>
+          <text transform={`translate(${dimX + 16 * out} ${(Y(0) + Y(rise)) / 2}) rotate(-90)`} textAnchor="middle" fontSize="11" fontWeight="900" style={{ textTransform: "uppercase", letterSpacing: "0.04em" }}>
+            Rise {fmtM2(rise)} m
+          </text>
+
+          {/* Room for a landing at either end */}
+          {adds && stair.startLength === 0 && <AddEnd x={X(-lead / 2)} y={totalY} w={Math.max(26, Math.min(44, lead * s - 6))} end="start" onAdd={editor.onAddEnd} />}
+          {adds && stair.endLength === 0 && <AddEnd x={X(run + tail / 2)} y={Math.min(groundY - 14, Y(rise) + 22)} w={Math.max(26, Math.min(44, tail * s - 6))} end="end" onAdd={editor.onAddEnd} />}
+
+          {held && landing && (
+            <g transform={`translate(${Math.max(56, Math.min(width - 56, grip?.x ?? 0))} ${Math.max(14, (grip?.y ?? 0) - 34)})`} pointerEvents="none" data-readout="">
+              <rect x={landing.goes ? -62 : -32} y="-12" width={landing.goes ? 124 : 64} height="24" fill="#000" />
+              <text y="4" textAnchor="middle" fontSize="12" fontWeight="900" fill="#fff">
+                {landing.goes ? "Let go to remove" : `${(landing.length / 100).toFixed(2)} m`}
+              </text>
+            </g>
+          )}
+        </svg>
+        {grip && (
+          <LengthHandle
+            x={grip.x}
+            y={grip.y}
+            dir={grip.dir}
+            cm={landing.length}
+            pxPerCm={s}
+            min={landing.minLength}
+            onLength={landing.onLength}
+            label={landingName(sel.key)}
+            drag={{
+              onBegin: () => {
+                setHeld({ id: sel.id, frame, inner: inner(sel), card });
+                landing.drag.onBegin();
+              },
+              onCommit: () => {
+                setHeld(null);
+                landing.drag.onCommit();
+              },
+              onCancel: () => {
+                setHeld(null);
+                landing.drag.onCancel();
+              },
+            }}
+          />
+        )}
+        <AnimatePresence>{!docked && cardEl}</AnimatePresence>
+        {unfolded && (
+          <span className={`pointer-events-none absolute top-2 ${flip ? "right-2" : "left-2"} border-2 border-black bg-white px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-black`} title="The turns are straightened out so every flight and landing reads in one line">
+            Unfolded along the walking line
+          </span>
+        )}
+      </div>
+      <AnimatePresence>{docked && cardEl}</AnimatePresence>
     </div>
   );
 }
