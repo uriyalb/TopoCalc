@@ -107,9 +107,9 @@ export default function StairsDiagram({ stair, pieces, availableRun, highlight, 
   const tail = 110; // upper ground after it ends (cm)
   const multi = pieces.length > 1;
   const adds = editor.addEnds && (stair.startLength === 0 || stair.endLength === 0);
-  const pad = { l: 8, r: 54, t: availableRun != null ? 40 : 30, b: multi ? 84 : 58 };
+  const pad = { l: 8, r: 54, t: availableRun != null ? 50 : 30, b: multi ? 84 : 58 };
   // One height whatever the stair, so nothing below moves; leaves room for the step close-up
-  const height = Math.min(328, Math.max(240, width * 0.55));
+  const height = Math.min(336, Math.max(240, width * 0.55));
   const fitted = () => {
     const spanCm = lead + Math.max(run, availableRun ?? 0) + tail;
     const tallCm = Math.max(rise + PERSON_CM, PERSON_CM) + 25;
@@ -168,7 +168,7 @@ export default function StairsDiagram({ stair, pieces, availableRun, highlight, 
   // The two levels, over the heads of the figures, where the drawing is always empty
   const over175 = (cm, z, text) => ({
     x: Math.max(chipWidth(text, true) / 2 + 4, Math.min(width - chipWidth(text, true) / 2 - 4, X(cm))),
-    y: Math.max(availableRun != null || (unfolded && cm < 0) ? 38 : 26, Y(z + PERSON_CM) - 16),
+    y: Math.max(availableRun != null ? 48 : unfolded && cm < 0 ? 38 : 26, Y(z + PERSON_CM) - 16),
   });
   const levelChips = [
     { id: "bottom", text: level(0), ...over175(-lead / 2, 0, level(0)) },
