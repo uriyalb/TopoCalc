@@ -187,12 +187,24 @@ export default function Stairs3D({ stair, pieces, crossings, width }) {
     const fit = () => {
       const box = new THREE.Box3().setFromObject(group).union(new THREE.Box3().setFromObject(figure));
       if (box.isEmpty()) return;
-      const size = box.getSize(new THREE.Vector3());
       const center = box.getCenter(new THREE.Vector3());
-      const radius = Math.max(1.5, size.length() / 2);
-      const dist = (radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2))) * 0.72;
       // from the front, a little above, on the side the stair starts from
       const dir = new THREE.Vector3(three.current?.startHeading === 2 ? 0.75 : -0.75, 0.62, 1).normalize();
+      // as close as every part of the stair, and the whole figure, still fits with a margin
+      const right = new THREE.Vector3(0, 1, 0).cross(dir).normalize();
+      const up = dir.clone().cross(right);
+      const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 0.88;
+      const tanH = tanV * camera.aspect;
+      let dist = 4;
+      const corner = new THREE.Vector3();
+      for (const part of [...group.children, figure]) {
+        const b = new THREE.Box3().setFromObject(part);
+        if (b.isEmpty()) continue;
+        for (let i = 0; i < 8; i++) {
+          corner.set(i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z).sub(center);
+          dist = Math.max(dist, corner.dot(dir) + Math.max(Math.abs(corner.dot(right)) / tanH, Math.abs(corner.dot(up)) / tanV));
+        }
+      }
       camera.position.copy(center).addScaledVector(dir, dist);
       controls.target.copy(center);
       sun.target.position.copy(center);
