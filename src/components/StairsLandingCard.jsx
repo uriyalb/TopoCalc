@@ -2,6 +2,7 @@ import React, { useCallback, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { Minus, Plus, X } from "lucide-react";
 import { TURNS, TURN_LABELS } from "@/lib/stairPlan";
+import { WATER, flowText, wrapAngle } from "@/components/StairsHandles";
 
 /** Turn icons drawn walking "up"; callers rotate them to the stair's real direction. */
 export function TurnIcon({ turn, className = "w-5 h-5" }) {
@@ -27,7 +28,7 @@ const overlap = (a, b) => Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0
  * covering as little of the drawing as it can, and staying on `prefer`'s side unless that is
  * clearly worse — so it doesn't hop around as the stair changes.
  */
-export function placeCard(target, obstacles, panel, size, prefer = null, gap = 12) {
+export function placeCard(target, obstacles, panel, size, prefer = null, gap = 8) {
   const { w, h } = panel;
   const cw = Math.min(size.w, w - 8);
   const ch = size.h;
@@ -74,7 +75,7 @@ export function MiniStepper({ label, cm, onChange, step = 10, min = 0, tag }) {
   const [draft, setDraft] = useState(null);
   const commit = (v) => {
     const n = parseFloat(v);
-    if (Number.isFinite(n) && n * 100 >= min) onChange(Math.round(n * 100));
+    if (draft != null && Number.isFinite(n) && n * 100 >= min) onChange(Math.round(n * 100));
     setDraft(null);
   };
   return (
@@ -119,70 +120,215 @@ export const Floating = React.forwardRef(function Floating({ x, y, children, cla
   );
 });
 
-/**
- * Everything a landing can change, on the landing: which way the stair goes on (plan only) and
- * how long it is — for all landings, or for this one alone.
- */
-export const LandingCard = React.forwardRef(function LandingCard(
-  { x, y, index, level, turn, iconRot = 0, onTurn, preview, onPreview, length, own, onLength, onOwn, minLength, filling, onClose },
-  ref
-) {
+/** Two or more choices side by side, the chosen one dark. */
+function Segments({ label, options, value, onChange, className = "" }) {
   return (
-    <Floating ref={ref} x={x} y={y} label={`Landing ${index + 1}`} className={x == null ? "w-full" : "w-[15rem]"}>
-      <div className="flex items-center gap-2 bg-lime-900 px-2 py-1 text-[11px] font-black uppercase text-lime-100">
-        <span>Landing {index + 1}</span>
-        <span className="truncate font-mono text-lime-300">{preview ? TURN_LABELS[preview] : level}</span>
-        <button type="button" onClick={onClose} aria-label="Close" className="ml-auto -mr-1 flex h-5 w-5 items-center justify-center hover:text-white">
-          <X className="h-3.5 w-3.5" strokeWidth={3} />
+    <div role="radiogroup" aria-label={label} className={`flex border-2 border-black text-[11px] font-black uppercase ${className}`}>
+      {options.map((o) => (
+        <button
+          key={String(o.value)}
+          type="button"
+          role="radio"
+          aria-checked={value === o.value}
+          title={o.title}
+          onClick={() => onChange(o.value)}
+          className={`h-8 flex-1 border-r-2 border-black px-2 transition-colors duration-200 last:border-r-0 ${value === o.value ? "bg-lime-900 text-lime-100" : "bg-white hover:bg-lime-100"}`}
+        >
+          {o.label}
         </button>
-      </div>
-      {onTurn && (
-        <div role="radiogroup" aria-label={`Landing ${index + 1}: then`} className="flex border-b-2 border-black">
-          {TURNS.map((t) => {
-            const on = turn === t;
-            return (
-              <button
-                key={t}
-                type="button"
-                role="radio"
-                aria-checked={on}
-                aria-label={TURN_LABELS[t]}
-                title={TURN_LABELS[t]}
-                onMouseEnter={() => onPreview?.(t)}
-                onMouseLeave={() => onPreview?.(null)}
-                onFocus={() => onPreview?.(t)}
-                onBlur={() => onPreview?.(null)}
-                onClick={() => onTurn(t)}
-                className={`relative flex h-9 flex-1 items-center justify-center border-r-2 border-black last:border-r-0 transition-[transform,background-color] duration-200 active:scale-90 ${on ? "bg-lime-900 text-lime-300" : "text-black hover:bg-lime-200"}`}
-              >
-                {/* arrows point the way you walk on screen */}
-                <span style={{ transform: `rotate(${iconRot}deg)` }} className="relative flex">
-                  <TurnIcon turn={t} className="h-[18px] w-[18px]" />
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-      <div className="flex items-center gap-2 p-2">
-        <MiniStepper label="landing length" cm={length} onChange={onLength} min={minLength} tag={filling && !own ? "fill" : null} />
-        <div role="radiogroup" aria-label="Length for" className="ml-auto flex border-2 border-black text-[10px] font-black uppercase">
-          {[
-            { v: false, label: "All" },
-            { v: true, label: "This" },
-          ].map((o) => (
+      ))}
+    </div>
+  );
+}
+
+const Scope = ({ own, onOwn, what }) => (
+  <Segments
+    label={`${what} for`}
+    value={own}
+    onChange={onOwn}
+    options={[
+      { value: false, label: "All", title: `Every ${what === "Steps" ? "flight" : "landing"}` },
+      { value: true, label: "This", title: `Only this ${what === "Steps" ? "flight" : "landing"}` },
+    ]}
+  />
+);
+
+const CardHead = ({ title, note, onClose }) => (
+  <div className="flex items-center gap-2 bg-lime-900 px-2 py-1 text-[11px] font-black uppercase text-lime-100">
+    <span className="whitespace-nowrap">{title}</span>
+    <span className="truncate font-mono text-lime-300">{note}</span>
+    <button type="button" onClick={onClose} aria-label="Close" className="ml-auto -mr-1 flex h-6 w-6 shrink-0 items-center justify-center hover:text-white">
+      <X className="h-3.5 w-3.5" strokeWidth={3} />
+    </button>
+  </div>
+);
+
+const TOOLS = { length: "Length", turn: "Turn", flow: "Flow" };
+
+/**
+ * Everything one landing can change, on the landing. In Basic the turn and the length show
+ * together; in Advanced there are three tools, one at a time, and the drawing shows the handle of
+ * the chosen one. Each tool applies to all landings or to this one alone.
+ */
+export const LandingCard = React.forwardRef(function LandingCard({ x, y, title, level, edit, iconRot = 0, flowRot = 0, canTurn, preview, onPreview, onClose, faded }, ref) {
+  const { tools, tool, onTool, turn, onTurn, length, lengthOwn, onLength, onLengthOwn, minLength, filling, end, onRemove, flow, flowOwn, onFlow, onFlowOwn, rise, exitFall } = edit;
+  const shown = tools.filter((t) => t !== "turn" || canTurn);
+  const active = shown.includes(tool) ? tool : "length";
+  const tabs = shown.includes("flow");
+  const turnRow = canTurn && (!tabs || active === "turn") && (
+    <div role="radiogroup" aria-label={`${title}: then`} className="flex border-b-2 border-black">
+      {TURNS.map((t) => {
+        const on = turn === t;
+        return (
+          <button
+            key={t}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            aria-label={TURN_LABELS[t]}
+            title={TURN_LABELS[t]}
+            onMouseEnter={() => onPreview?.(t)}
+            onMouseLeave={() => onPreview?.(null)}
+            onFocus={() => onPreview?.(t)}
+            onBlur={() => onPreview?.(null)}
+            onClick={() => onTurn(t)}
+            className={`relative flex h-9 flex-1 items-center justify-center border-r-2 border-black last:border-r-0 transition-[transform,background-color] duration-200 active:scale-90 ${on ? "bg-lime-900 text-lime-300" : "text-black hover:bg-lime-200"}`}
+          >
+            {/* arrows point the way you walk on screen */}
+            <span style={{ transform: `rotate(${iconRot}deg)` }} className="relative flex">
+              <TurnIcon turn={t} className="h-[18px] w-[18px]" />
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+  return (
+    <Floating ref={ref} x={x} y={y} label={title} className={x == null ? "w-full" : `${tabs && active === "flow" ? "w-[17.5rem]" : "w-[15rem]"} ${faded ? "invisible" : ""}`}>
+      <CardHead title={title} note={preview ? TURN_LABELS[preview] : level} onClose={onClose} />
+      {tabs && (
+        <div role="tablist" aria-label="Change" className="flex border-b-2 border-black text-[11px] font-black uppercase">
+          {shown.map((t) => (
             <button
-              key={o.label}
+              key={t}
               type="button"
-              role="radio"
-              aria-checked={own === o.v}
-              title={o.v ? "Only this landing" : "Every landing"}
-              onClick={() => onOwn(o.v)}
-              className={`h-8 px-2 border-r-2 border-black last:border-r-0 transition-colors duration-200 ${own === o.v ? "bg-lime-900 text-lime-100" : "hover:bg-lime-100"}`}
+              role="tab"
+              aria-selected={active === t}
+              onClick={() => onTool(t)}
+              className={`h-8 flex-1 border-r-2 border-black transition-colors duration-200 last:border-r-0 ${active === t ? "bg-lime-300" : "bg-white hover:bg-lime-100"}`}
+              style={t === "flow" ? { color: WATER } : undefined}
             >
-              {o.label}
+              {TOOLS[t]}
             </button>
           ))}
+        </div>
+      )}
+      {turnRow}
+      {(!tabs || active === "length") && (
+        <div className="flex items-center gap-2 p-2">
+          <MiniStepper label="landing length" cm={length} onChange={onLength} min={minLength} tag={filling && !lengthOwn && !end ? "fill" : null} />
+          <div className="ml-auto">
+            {end ? (
+              <button type="button" onClick={onRemove} className="h-8 border-2 border-black bg-white px-2 text-[11px] font-black uppercase hover:bg-lime-100">
+                Remove
+              </button>
+            ) : (
+              <Scope own={lengthOwn} onOwn={onLengthOwn} what="Length" />
+            )}
+          </div>
+        </div>
+      )}
+      {tabs && active === "flow" && (
+        <div className="grid gap-1.5 p-1.5">
+          <div className="flex items-center gap-1.5">
+            <div className="flex flex-1" role="group" aria-label="Water runs">
+              {[
+                { a: 0, label: "Down the stair" },
+                { a: 90, label: "To the left" },
+                { a: 180, label: "Up the stair" },
+                { a: -90, label: "To the right" },
+              ].map((o) => (
+                <button
+                  key={o.a}
+                  type="button"
+                  aria-pressed={flow === o.a}
+                  aria-label={o.label}
+                  title={o.label}
+                  onClick={() => onFlow(o.a)}
+                  className={`-ml-0.5 flex h-8 flex-1 items-center justify-center border-2 border-black transition-colors duration-200 first:ml-0 ${flow === o.a ? "bg-sky-700 text-white" : "bg-white text-sky-700 hover:bg-sky-100"}`}
+                >
+                  <svg viewBox="-12 -12 24 24" className="h-5 w-5" style={{ transform: `rotate(${flowRot + o.a}deg)` }} aria-hidden="true">
+                    <path d="M -9 0 H 5 M 1 -5 L 7 0 L 1 5" fill="none" stroke="currentColor" strokeWidth="3" />
+                  </svg>
+                </button>
+              ))}
+            </div>
+            <Scope own={flowOwn} onOwn={onFlowOwn} what="Flow" />
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="flex w-[8.25rem] shrink-0 items-stretch border-2 border-black bg-white">
+              <button type="button" aria-label="Turn right 5°" onClick={() => onFlow(wrapAngle(flow - 5))} className="flex w-7 items-center justify-center border-r-2 border-black hover:bg-sky-100">
+                <Minus className="h-3.5 w-3.5" strokeWidth={3} />
+              </button>
+              <AngleInput value={flow} onChange={onFlow} />
+              <button type="button" aria-label="Turn left 5°" onClick={() => onFlow(wrapAngle(flow + 5))} className="flex w-7 items-center justify-center border-l-2 border-black hover:bg-sky-100">
+                <Plus className="h-3.5 w-3.5" strokeWidth={3} />
+              </button>
+            </div>
+            <span className="text-[11px] font-bold leading-tight text-sky-800">
+              {rise > -0.05 ? "Adds" : "Takes"} {Math.abs(rise).toFixed(1)} cm
+              {exitFall >= 0.5 && <span className="block" title="The landing falls across the stair, so the riser after it is not even from side to side">First riser varies {exitFall.toFixed(1)} cm</span>}
+            </span>
+          </div>
+        </div>
+      )}
+    </Floating>
+  );
+});
+
+/** The flow angle as typed: degrees, positive to the walker's left. */
+function AngleInput({ value, onChange }) {
+  const [draft, setDraft] = useState(null);
+  return (
+    <input
+      aria-label="Flow angle, degrees to the left of down the stair"
+      inputMode="numeric"
+      value={draft ?? flowText(value)}
+      onFocus={(e) => {
+        setDraft(String(value));
+        const el = e.currentTarget;
+        requestAnimationFrame(() => el.select());
+      }}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => {
+        const n = parseFloat(draft);
+        if (Number.isFinite(n)) onChange(wrapAngle(Math.round(n)));
+        setDraft(null);
+      }}
+      onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+      className="h-8 w-0 min-w-0 flex-1 bg-transparent text-center font-mono text-xs font-black outline-none focus:bg-sky-50"
+    />
+  );
+}
+
+/** How many steps a flight has: for all flights, or for this one while the others share the rest. */
+export const FlightCard = React.forwardRef(function FlightCard({ x, y, title, level, edit, onClose }, ref) {
+  const { steps, own, onSteps, onOwn, by, min } = edit;
+  return (
+    <Floating ref={ref} x={x} y={y} label={title} className={x == null ? "w-full" : "w-[15rem]"}>
+      <CardHead title={title} note={level} onClose={onClose} />
+      <div className="flex items-center gap-2 p-2">
+        <div className="flex items-stretch border-2 border-black bg-white">
+          <button type="button" aria-label="Fewer steps" disabled={steps - by < min} onClick={() => onSteps(steps - by)} className="flex w-8 items-center justify-center border-r-2 border-black hover:bg-lime-200 disabled:opacity-30">
+            <Minus className="h-4 w-4" strokeWidth={3} />
+          </button>
+          <span className="flex h-8 w-16 items-center justify-center whitespace-nowrap font-mono text-sm font-black">{steps} steps</span>
+          <button type="button" aria-label="More steps" onClick={() => onSteps(steps + by)} className="flex w-8 items-center justify-center border-l-2 border-black hover:bg-lime-200">
+            <Plus className="h-4 w-4" strokeWidth={3} />
+          </button>
+        </div>
+        <div className="ml-auto">
+          <Scope own={own} onOwn={onOwn} what="Steps" />
         </div>
       </div>
     </Floating>

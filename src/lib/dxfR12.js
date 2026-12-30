@@ -15,6 +15,7 @@ const LAYER_COLORS = {
   "STAIR-DIM": 3,
   "STAIR-SECTION": 7,
   "STAIR-HIDDEN": 8,
+  "STAIR-SLOPE": 4,
 };
 const LAYER_LTYPES = { "STAIR-HIDDEN": "DASHED" };
 

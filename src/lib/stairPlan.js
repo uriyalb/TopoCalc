@@ -1,5 +1,6 @@
 // Drawings of a computed stair: a plan (with turning landings) and a section unfolded along
-// the walking line. Pure geometry — the stair itself comes from lib/stairs.js unchanged.
+// the walking line. Pure geometry — the stair comes from lib/stairs.js, its levels from
+// lib/stairProfile.js.
 //
 // Everything is in centimetres, x to the right and y up (CAD convention). The output is a list
 // of layered primitives that the screen preview, the DXF writer and the SVG writer all draw,
@@ -7,6 +8,8 @@
 //
 // Annotation sizes (text, ticks, offsets) follow a drawing scale, e.g. 50 for 1:50, so that
 // they come out at a normal size on paper: 2.5 mm text at 1:50 is 12.5 cm in the drawing.
+
+import { stairProfile, profileLine } from "./stairProfile.js";
 
 export const TURNS = ["straight", "left", "right", "uleft", "uright"];
 export const TURN_LABELS = {
@@ -29,6 +32,7 @@ export const LAYERS = {
   DIM: "STAIR-DIM",
   SECTION: "STAIR-SECTION",
   HIDDEN: "STAIR-HIDDEN", // what a higher part of the stair hides, drawn dashed
+  SLOPE: "STAIR-SLOPE", // which way the landings drain, and how much
 };
 
 const EPS = 1e-6;
@@ -72,58 +76,67 @@ export const fmtLen = (cm, units = "m") =>
   units === "mm" ? `${Math.round(cm * 10)}` : units === "cm" ? `${parseFloat(cm.toFixed(1))}` : fmt2(cm / 100);
 const fmtCm = (v) => `${parseFloat((Math.round(v * 10) / 10).toFixed(1))}`;
 
-/** Length of landing i along the walk: its own, else the stair's, else the default. */
-const landingLen = (stair, i, landingLength) => stair.landingLengths?.[i] ?? landingLength;
-
 /**
- * The pieces of the stair in plan, walking up: flights and landings, each an axis-aligned rectangle.
+ * The pieces of the stair in plan, walking up: flights and landings, each an axis-aligned rectangle
+ * carrying its levels from the profile. The first flight starts at the origin.
  * Every landing is as long as its length along the walk (at least the stair's width when it turns):
  * a straight landing carries straight on; an L landing is as wide as the flight and the next flight
  * leaves from its side at the far end; a U landing spans both flights, the return flight running
  * back alongside the first. `startHeading` 0 walks up to the east (left to right), 2 to the west.
  */
-export function layoutPieces(stair, { landingLength, width, turns = [], startHeading = 0 }) {
-  const { flights, tread } = stair;
+export function layoutPieces(stair, { width = stair.width, turns = stair.turns, startHeading = 0 } = {}) {
   const w = width;
   const pieces = [];
-  let c = { x: 0, y: 0 };
   let h = startHeading;
-  flights.forEach((risers, i) => {
-    const L = Math.max(0, (risers - 1) * tread);
-    pieces.push({ kind: "flight", index: i, id: `f${i}`, c, h, length: L, risers, ...rectFrame(c, h, 0, L, -w / 2, w / 2) });
-    c = at(c, h, L, 0);
-    if (i < flights.length - 1) {
-      const turn = turns[i] ?? "straight";
-      const len = landingLen(stair, i, landingLength);
-      const a = turn === "straight" ? len : Math.max(len, w);
-      const piece = { kind: "landing", index: i, id: `l${i}`, c, h, turn, depth: a };
-      if (turn === "straight") {
-        Object.assign(piece, rectFrame(c, h, 0, a, -w / 2, w / 2), { walk: [at(c, h, a, 0)] });
-        c = at(c, h, a, 0);
-      } else if (turn === "left" || turn === "right") {
-        const sgn = turn === "left" ? 1 : -1;
-        Object.assign(piece, rectFrame(c, h, 0, a, -w / 2, w / 2));
-        const corner = at(c, h, a - w / 2, 0);
-        const next = at(c, h, a - w / 2, (sgn * w) / 2);
-        piece.walk = [corner, next];
-        c = next;
-        h = (h + (sgn > 0 ? 1 : 3)) % 4;
-      } else {
-        const sgn = turn === "uleft" ? 1 : -1;
-        const t0 = sgn > 0 ? -w / 2 : -w * 1.5;
-        const t1 = sgn > 0 ? w * 1.5 : w / 2;
-        Object.assign(piece, rectFrame(c, h, 0, a, t0, t1));
-        const p1 = at(c, h, a / 2, 0);
-        const p2 = at(c, h, a / 2, sgn * w);
-        const next = at(c, h, 0, sgn * w);
-        piece.walk = [p1, p2, next];
-        c = next;
-        h = (h + 2) % 4;
-      }
-      pieces.push(piece);
+  let c = at({ x: 0, y: 0 }, h, -stair.startLength, 0);
+  for (const seg of stairProfile(stair)) {
+    if (seg.kind === "flight") {
+      pieces.push({ ...seg, index: seg.key, c, h, ...rectFrame(c, h, 0, seg.length, -w / 2, w / 2) });
+      c = at(c, h, seg.length, 0);
+      continue;
     }
-  });
+    const turn = typeof seg.key === "number" ? (turns[seg.key] ?? "straight") : "straight";
+    const a = turn === "straight" ? seg.length : Math.max(seg.length, w);
+    const piece = { ...seg, index: seg.key, c, h, turn, depth: a };
+    if (turn === "straight") {
+      Object.assign(piece, rectFrame(c, h, 0, a, -w / 2, w / 2), { walk: [at(c, h, a, 0)] });
+      c = at(c, h, a, 0);
+    } else if (turn === "left" || turn === "right") {
+      const sgn = turn === "left" ? 1 : -1;
+      Object.assign(piece, rectFrame(c, h, 0, a, -w / 2, w / 2));
+      const corner = at(c, h, a - w / 2, 0);
+      const next = at(c, h, a - w / 2, (sgn * w) / 2);
+      piece.walk = [corner, next];
+      c = next;
+      h = (h + (sgn > 0 ? 1 : 3)) % 4;
+    } else {
+      const sgn = turn === "uleft" ? 1 : -1;
+      const t0 = sgn > 0 ? -w / 2 : -w * 1.5;
+      const t1 = sgn > 0 ? w * 1.5 : w / 2;
+      Object.assign(piece, rectFrame(c, h, 0, a, t0, t1));
+      const p1 = at(c, h, a / 2, 0);
+      const p2 = at(c, h, a / 2, sgn * w);
+      const next = at(c, h, 0, sgn * w);
+      piece.walk = [p1, p2, next];
+      c = next;
+      h = (h + 2) % 4;
+    }
+    pieces.push(piece);
+  }
   return pieces;
+}
+
+/** Unit vector in plan of where water runs on a landing piece. */
+export function flowVector(piece) {
+  const a = (piece.flow * Math.PI) / 180;
+  const o = at({ x: 0, y: 0 }, piece.h, -Math.cos(a), Math.sin(a));
+  return { x: o.x, y: o.y };
+}
+
+/** Level of a landing's surface at a point of the plan (cm above the bottom). */
+export function landingLevel(piece, pt) {
+  const f = flowVector(piece);
+  return piece.z0 - (piece.slope / 100) * ((pt.x - piece.c.x) * f.x + (pt.y - piece.c.y) * f.y);
 }
 
 /** Pairs of pieces that are not next to each other in the walk but overlap in plan. */
@@ -314,27 +327,19 @@ function hideUnder(prims, crossings, walk, walkOwner) {
 /**
  * Plan and unfolded section of a stair.
  * @param stair     result of buildStair()
- * @param opts      { landingLength, width, turns, baseLevel (cm), scale (e.g. 50), units ('m'|'cm'|'mm') }
+ * @param opts      { startHeading, baseLevel (cm), scale (e.g. 50), units ('m'|'cm'|'mm') }
  */
-export function buildStairDrawing(stair, { landingLength, width, turns = [], startHeading = 0, baseLevel = 0, scale = 50, units = "m" }) {
+export function buildStairDrawing(stair, { startHeading = 0, baseLevel = 0, scale = 50, units = "m" }) {
   const A = annotationSizes(scale);
-  const w = width;
-  const { tread, riser, flights } = stair;
-  const pieces = layoutPieces(stair, { landingLength, width: w, turns, startHeading });
+  const { tread, riser, flights, turns, width: w } = stair;
+  const pieces = layoutPieces(stair, { startHeading });
   const h0 = startHeading;
   const origin = { x: 0, y: 0 };
   const overlaps = findOverlaps(pieces);
   const footprint = boundsOf(pieces.map((p) => p.box));
-  const hasTurns = turns.slice(0, flights.length - 1).some((t) => t && t !== "straight");
-
-  // Levels at the start of each flight, and at the top
-  const levels = [];
-  let acc = 0;
-  flights.forEach((r) => {
-    levels.push(acc);
-    acc += r * riser;
-  });
-  const topLevel = acc;
+  const hasTurns = turns.some((t) => t !== "straight");
+  const sloped = stair.slope > 0;
+  const topLevel = pieces[pieces.length - 1].z1;
 
   // ---------------- PLAN ----------------
   // Seen from above, as in a landscape plan. Lines: the outline, the risers and the walking line.
@@ -345,12 +350,14 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], sta
   const plan = [];
   const P = makeKit(plan, A);
   const probe = A.gap * 2;
-  const walk = [{ x: 0, y: 0 }];
+  const foot = at(origin, h0, -stair.startLength, 0); // where the walk begins
+  const walk = [foot];
   const walkOwner = [null]; // the piece each walking-line segment (ending at walk[i]) runs over
   const flightPieces = pieces.filter((p) => p.kind === "flight");
-  const landingPieces = pieces.filter((p) => p.kind === "landing");
   const labels = []; // { at, lines: [{ text, h }], tag, piece, layer }
   const lv = (cm) => fmtLevel(baseLevel + cm);
+  const flightNote = (risers) => `${risers}R ${fmtCm(riser)}/${fmtCm(tread)}${stair.topTread > 0 ? ` +${fmtCm(stair.topTread)}` : ""}`;
+  const textW = (t, h) => t.length * h * 0.75;
 
   for (const p of pieces) {
     const { c, h, id } = p;
@@ -368,7 +375,7 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], sta
         const n = vec((h + 1) % 4);
         P.dim(at(c, h, 0, (sgn * w) / 2), at(c, h, L, (sgn * w) / 2), { x: n.x * sgn, y: n.y * sgn }, A.gap, fmtLen(L, units), id);
       }
-      labels.push({ at: at(c, h, L / 2, 0), lines: [{ text: `${risers}R ${fmtCm(riser)}/${fmtCm(tread)}`, h: A.small }], tag: id, piece: p, layer: LAYERS.TEXT });
+      labels.push({ at: at(c, h, L / 2, 0), lines: [{ text: flightNote(risers), h: A.small }], tag: id, piece: p, layer: LAYERS.TEXT });
     } else {
       const { depth: a, turn } = p;
       walk.push(...p.walk);
@@ -380,7 +387,26 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], sta
         P.dim(at(c, h, 0, (sgn * w) / 2), at(c, h, a, (sgn * w) / 2), { x: n.x * sgn, y: n.y * sgn }, A.gap, fmtLen(a, units), id);
       }
       const mid = { x: (p.box.minX + p.box.maxX) / 2, y: (p.box.minY + p.box.maxY) / 2 };
-      labels.push({ at: mid, lines: [{ text: lv(levels[p.index + 1]), h: A.text }], tag: id, piece: p, layer: LAYERS.LEVELS });
+      const level = (text, lines, extra) => labels.push({ at: mid, lines: [{ text, h: lines }], tag: id, piece: p, layer: LAYERS.LEVELS, ...extra });
+      if (!sloped) {
+        // one level; the landings at the two ends are the stair's own foot and head
+        level(`${p.key === "start" ? "BS " : p.key === "end" ? "TS " : ""}${lv(p.z0)}`, A.text);
+      } else {
+        // two levels: TS where the flight below arrives, BS where the next one starts
+        const out = p.walk[p.walk.length - 1];
+        const hOut = turn === "straight" ? h : turn === "left" ? (h + 1) % 4 : turn === "right" ? (h + 3) % 4 : (h + 2) % 4;
+        const inset = (text, heading) => (DIRS[heading][1] === 0 ? textW(text, A.small) / 2 : A.small * 0.75) + A.small * 0.9;
+        if (p.key !== "start") {
+          const text = `TS ${lv(p.z0)}`;
+          const s = inset(text, h);
+          level(text, A.small, { at: at(c, h, s, 0), alts: [at(c, h, s, w / 4), at(c, h, s, -w / 4), at(c, h, s, w / 3), at(c, h, s, -w / 3)], inside: true });
+        }
+        if (p.key !== "end") {
+          const text = `BS ${lv(p.z1)}`;
+          const s = -inset(text, hOut);
+          level(text, A.small, { at: at(out, hOut, s, 0), alts: [at(out, hOut, s, w / 4), at(out, hOut, s, -w / 4), at(out, hOut, s, w / 3), at(out, hOut, s, -w / 3)], inside: true });
+        }
+      }
     }
   }
 
@@ -398,31 +424,33 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], sta
     pts: [end, { x: base.x + nEnd.x * A.arrow * 0.3, y: base.y + nEnd.y * A.arrow * 0.3 }, { x: base.x - nEnd.x * A.arrow * 0.3, y: base.y - nEnd.y * A.arrow * 0.3 }],
   });
 
-  // Width across the foot of the first flight
-  P.dim(at(origin, h0, 0, -w / 2), at(origin, h0, 0, w / 2), vec((h0 + 2) % 4), A.gap, fmtLen(w, units), "width");
+  // Width across the foot of the stair
+  P.dim(at(foot, h0, 0, -w / 2), at(foot, h0, 0, w / 2), vec((h0 + 2) % 4), A.gap, fmtLen(w, units), "width");
 
-  // BS before the first step (beyond the width), TS after the last
-  const textW = (t, h) => t.length * h * 0.75;
-  const bsText = `BS ${lv(0)}`;
-  const bsAt = at(origin, h0, -(A.gap + A.small * 1.8 + A.text * 0.6 + textW(bsText, A.text) / 2), 0);
+  // BS before the first step (beyond the width), TS after the last. A landing at that end carries
+  // them instead; when it slopes, its outer edge has a level of its own.
+  const hasStart = stair.startLength > 0;
+  const hasEnd = stair.endLength > 0;
+  const bsText = `${hasStart ? "" : "BS "}${lv(0)}`;
+  const bsAt = at(foot, h0, -(A.gap + A.small * 1.8 + A.text * 0.6 + textW(bsText, A.text) / 2), 0);
   const first = flightPieces[0];
   const outside = (f, s, side) => at(f.c, f.h, s, side * (w / 2 + A.text * 1.1));
-  labels.push({
+  if (!hasStart || sloped) labels.push({
     at: bsAt,
     // behind the start; if the stair wraps round behind it, beside the first step, else on it
-    alts: [outside(first, tread / 2, 1), outside(first, tread / 2, -1)],
-    onStep: [at(first.c, first.h, tread / 2, 0), at(first.c, first.h, tread / 2, w / 4), at(first.c, first.h, tread / 2, -w / 4)],
+    alts: hasStart ? [] : [outside(first, tread / 2, 1), outside(first, tread / 2, -1)],
+    onStep: hasStart ? null : [at(first.c, first.h, tread / 2, 0), at(first.c, first.h, tread / 2, w / 4), at(first.c, first.h, tread / 2, -w / 4)],
     off: true,
     lines: [{ text: bsText, h: A.text }],
     tag: "foot",
     layer: LAYERS.LEVELS,
   });
-  const tsText = `TS ${lv(topLevel)}`;
+  const tsText = `${hasEnd ? "" : "TS "}${lv(topLevel)}`;
   const tsReach = DIRS[last.h][1] === 0 ? textW(tsText, A.text) / 2 : A.text;
-  labels.push({
+  if (!hasEnd || sloped) labels.push({
     at: at(end, last.h, A.text * 0.8 + tsReach, 0),
-    alts: [outside(last, last.length - tread / 2, 1), outside(last, last.length - tread / 2, -1)],
-    onStep: [0, w / 4, -w / 4].flatMap((t) => [at(last.c, last.h, Math.max(0, last.length - tread / 2), t), at(last.c, last.h, last.length / 2, t)]),
+    alts: hasEnd ? [] : [outside(last, last.length - tread / 2, 1), outside(last, last.length - tread / 2, -1)],
+    onStep: hasEnd ? null : [0, w / 4, -w / 4].flatMap((t) => [at(last.c, last.h, Math.max(0, last.length - tread / 2), t), at(last.c, last.h, last.length / 2, t)]),
     off: true,
     lines: [{ text: tsText, h: A.text }],
     tag: "head",
@@ -436,15 +464,15 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], sta
     const off = A.gap * 2.6;
     P.dim({ x: footprint.minX, y: footprint.minY }, { x: footprint.maxX, y: footprint.minY }, { x: 0, y: -1 }, off, fmtLen(fw, units), "footprint");
     P.dim({ x: footprint.maxX, y: footprint.minY }, { x: footprint.maxX, y: footprint.maxY }, { x: 1, y: 0 }, off, fmtLen(fh, units), "footprint");
-  } else if (flights.length > 1) {
+  } else if (pieces.length > 1) {
     // A straight stair: the total under the chain of flights and landings
-    P.dim(at(origin, h0, 0, -w / 2), at(origin, h0, stair.run, -w / 2), vec((h0 + 3) % 4), A.gap * 2.2, fmtLen(stair.run, units), "run");
+    P.dim(at(foot, h0, 0, -w / 2), at(foot, h0, stair.run, -w / 2), vec((h0 + 3) % 4), A.gap * 2.2, fmtLen(stair.run, units), "run");
   }
 
   // A stair that passes over itself: the part of a lower piece under a higher one is hidden,
   // drawn dashed on its own layer. A piece mostly covered gives up its dimensions and its label;
   // the crossing carries the clear height and both levels.
-  const crossings = findCrossings(pieces, stair, {});
+  const crossings = findCrossings(pieces);
   const hiddenIn = (pt, id) => crossings.some((x) => x.lower.id === id && insideBox(pt, x.region));
   if (crossings.length > 0) {
     const area = (b) => Math.max(1e-6, (b.maxX - b.minX) * (b.maxY - b.minY));
@@ -454,7 +482,7 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], sta
     crossings.forEach((x) => {
       const r = x.region;
       // a landing overhead: the crossing label already gives its level
-      const i = labels.findIndex((l) => l.piece === x.upper && l.piece.kind === "landing");
+      const i = sloped ? -1 : labels.findIndex((l) => l.piece === x.upper && l.piece.kind === "landing");
       if (i >= 0) labels.splice(i, 1);
       labels.push({
         at: { x: (r.minX + r.maxX) / 2, y: (r.minY + r.maxY) / 2 },
@@ -480,9 +508,51 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], sta
   const order = [...labels.filter((l) => l.first), ...labels.filter((l) => !l.first && l.layer === LAYERS.LEVELS), ...labels.filter((l) => !l.first && l.layer !== LAYERS.LEVELS)];
   // the walking line's dot and arrowhead stay clear too (they keep text away; they cut nothing)
   const keepOut = [
-    { minX: -A.dot * 2, maxX: A.dot * 2, minY: -A.dot * 2, maxY: A.dot * 2 },
+    { minX: foot.x - A.dot * 2, maxX: foot.x + A.dot * 2, minY: foot.y - A.dot * 2, maxY: foot.y + A.dot * 2 },
     { minX: Math.min(end.x, base.x) - A.arrow * 0.4, maxX: Math.max(end.x, base.x) + A.arrow * 0.4, minY: Math.min(end.y, base.y) - A.arrow * 0.4, maxY: Math.max(end.y, base.y) + A.arrow * 0.4 },
   ];
+  // Which way each landing drains: an arrow at its true angle with the fall beside it, on a part
+  // of the landing the walking line leaves free
+  if (sloped) {
+    for (const p of pieces.filter((q) => q.kind === "landing")) {
+      const mid = { x: (p.box.minX + p.box.maxX) / 2, y: (p.box.minY + p.box.maxY) / 2 };
+      if (hiddenIn(mid, p.id)) continue;
+      const f = flowVector(p);
+      const n = { x: -f.y, y: f.x };
+      const text = `${fmtCm(p.slope)}%`;
+      const half = Math.min(0.42 * scale, Math.min(p.box.maxX - p.box.minX, p.box.maxY - p.box.minY) * 0.18 + 0.12 * scale);
+      // the fall is written under the arrow, or beside one that runs up or down the sheet
+      const beside = Math.abs(f.y) > 0.8;
+      const tw = textW(text, A.small);
+      const reach = { x: Math.abs(f.x) * half + A.arrow * 0.24, y: Math.abs(f.y) * half + A.small * 0.5 };
+      const label = beside ? { x: reach.x + A.small * 0.6 + tw / 2, y: 0 } : { x: 0, y: -Math.abs(f.y) * half - A.small * 1.1 };
+      const boxAt = (q) =>
+        beside
+          ? { minX: q.x - reach.x, maxX: q.x + label.x + tw / 2, minY: q.y - reach.y, maxY: q.y + reach.y }
+          : { minX: q.x - Math.max(reach.x, tw / 2 + A.small / 2), maxX: q.x + Math.max(reach.x, tw / 2 + A.small / 2), minY: q.y - reach.y - A.small * 1.3, maxY: q.y + reach.y };
+      const spots = [];
+      for (const u of [0.5, 0.3, 0.7]) for (const t of [-0.27, 0.27, 0.77, -0.77]) spots.push(at(p.c, p.h, p.depth * u, t * w));
+      const legs = p.walk.map((q, k) => [k ? p.walk[k - 1] : p.c, q]);
+      const cost = (q) => {
+        const b = boxAt(q);
+        const off = b.minX < p.box.minX || b.maxX > p.box.maxX || b.minY < p.box.minY || b.maxY > p.box.maxY ? 1 : 0;
+        return off * 4 + legs.filter(([a, z]) => splitByBox(a, z, b).some((x) => x.hidden)).length * 2 + (keepOut.some((k) => overlapArea(k, b) > 0) ? 3 : 0);
+      };
+      const inPiece = spots.filter((q) => insideBox(q, p.box));
+      const spot = inPiece.reduce((a, b) => (cost(b) < cost(a) ? b : a));
+      const tip = { x: spot.x + f.x * half, y: spot.y + f.y * half };
+      const neck = { x: tip.x - f.x * A.arrow * 0.7, y: tip.y - f.y * A.arrow * 0.7 };
+      P.line(LAYERS.SLOPE, { x: spot.x - f.x * half, y: spot.y - f.y * half }, neck, p.id);
+      plan.push({
+        t: "solid",
+        layer: LAYERS.SLOPE,
+        pts: [tip, { x: neck.x + n.x * A.arrow * 0.24, y: neck.y + n.y * A.arrow * 0.24 }, { x: neck.x - n.x * A.arrow * 0.24, y: neck.y - n.y * A.arrow * 0.24 }],
+        tag: p.id,
+      });
+      P.text(LAYERS.SLOPE, { x: spot.x + label.x, y: spot.y + label.y }, text, A.small, { tag: p.id });
+      keepOut.push(boxAt(spot));
+    }
+  }
   const masks = [...keepOut];
   const pieceBoxes = pieces.map((p) => p.box);
   // dimensions are in the way too: their lines and their text
@@ -504,8 +574,8 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], sta
     if (l.piece && l.piece.kind === "flight") {
       const { c, h, length: L } = l.piece;
       tries.push(at(c, h, L * 0.25, 0), at(c, h, L * 0.75, 0), at(c, h, L / 2, w / 4), at(c, h, L / 2, -w / 4));
-    } else if (!l.alts) {
-      for (const [dx, dy] of [[0, 1], [0, -1], [1, 0], [-1, 0], [0, 2], [0, -2]]) tries.push({ x: l.at.x + dx * step * 2, y: l.at.y + dy * step });
+    } else if (!l.alts || l.inside) {
+      if (!l.inside) for (const [dx, dy] of [[0, 1], [0, -1], [1, 0], [-1, 0], [0, 2], [0, -2]]) tries.push({ x: l.at.x + dx * step * 2, y: l.at.y + dy * step });
     }
     // how much a spot would cover: other labels, the dot and arrow, and — for BS/TS — the stair itself
     const cost = (t, onStair = false) => {
@@ -535,60 +605,59 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], sta
   const S = makeKit(section, A);
   const lead = 100;
   const tail = 100;
-  const depth = 20;
-  const prof = [
-    { x: -lead, y: 0 },
-    { x: 0, y: 0 },
-  ];
-  let x = 0;
-  let y = 0;
-  const flightSpans = [];
-  const landingSpans = [];
-  flights.forEach((r, f) => {
-    const x0 = x;
-    const y0 = y;
-    for (let i = 1; i <= r; i++) {
-      y += riser;
-      prof.push({ x, y });
-      if (i < r) {
-        x += tread;
-        prof.push({ x, y });
-      }
-    }
-    flightSpans.push({ x0, x1: x, y0, y1: y, r, id: `f${f}` });
-    if (f < flights.length - 1) {
-      const len = landingLen(stair, f, landingLength);
-      landingSpans.push({ x0: x, x1: x + len, y, id: `l${f}` });
-      x += len;
-      prof.push({ x, y });
-    }
-  });
-  const endX = x;
-  prof.push({ x: endX + tail, y });
-  S.poly(LAYERS.SECTION, [...prof, { x: endX + tail, y: -depth }, { x: -lead, y: -depth }], true);
+  const depth = sloped ? Math.max(20, A.small * 3.4) : 20; // room under the lowest landing for its fall
+  const profile = stairProfile(stair);
+  const line = profileLine(profile);
+  const endX = stair.run;
+  const footX = 0;
+  // a stair that drops on its first landing still stands on a base below its lowest point
+  const baseY = Math.min(0, ...line.map((q) => q.y)) - depth;
+  S.poly(LAYERS.SECTION, [{ x: -lead, y: 0 }, ...line, { x: endX + tail, y: topLevel }, { x: endX + tail, y: baseY }, { x: -lead, y: baseY }], true);
 
   // Chain under: each flight and landing, then the total
-  const chainY = -depth;
-  const pieceDims = [...flightSpans.map((s) => ({ ...s, kind: "f" })), ...landingSpans.map((s) => ({ ...s, kind: "l" }))].sort((a, b) => a.x0 - b.x0);
-  for (const s of pieceDims) {
-    if (s.x1 - s.x0 > EPS) S.dim({ x: s.x0, y: chainY }, { x: s.x1, y: chainY }, { x: 0, y: -1 }, A.gap, fmtLen(s.x1 - s.x0, units), s.id);
+  for (const s of profile) {
+    if (s.s1 - s.s0 > EPS) S.dim({ x: s.s0, y: baseY }, { x: s.s1, y: baseY }, { x: 0, y: -1 }, A.gap, fmtLen(s.s1 - s.s0, units), s.id);
   }
-  if (pieceDims.length > 1) S.dim({ x: 0, y: chainY }, { x: endX, y: chainY }, { x: 0, y: -1 }, A.gap * 2.2, fmtLen(endX, units), "run");
+  if (profile.length > 1) S.dim({ x: footX, y: baseY }, { x: endX, y: baseY }, { x: 0, y: -1 }, A.gap * 2.2, fmtLen(endX, units), "run");
 
   // Heights on the right: each flight's rise, then the total
   const vx = endX + tail;
-  flightSpans.forEach((s) => S.dim({ x: vx, y: s.y0 }, { x: vx, y: s.y1 }, { x: 1, y: 0 }, A.gap, fmtLen(s.y1 - s.y0, units), s.id));
-  if (flightSpans.length > 1) S.dim({ x: vx, y: 0 }, { x: vx, y: topLevel }, { x: 1, y: 0 }, A.gap * 2.2, fmtLen(topLevel, units), "rise");
+  const flightSpans = profile.filter((s) => s.kind === "flight");
+  flightSpans.forEach((s) => S.dim({ x: vx, y: s.z0 }, { x: vx, y: s.z1 }, { x: 1, y: 0 }, A.gap, fmtLen(s.z1 - s.z0, units), s.id));
+  if (profile.length > 1) S.dim({ x: vx, y: 0 }, { x: vx, y: topLevel }, { x: 1, y: 0 }, A.gap * 2.2, fmtLen(topLevel, units), "rise");
 
-  // Levels and flight notes
-  S.level({ x: -lead * 0.55, y: 0 }, baseLevel, { tag: "bottom", prefix: "BS " });
-  landingSpans.forEach((s) => S.level({ x: (s.x0 + s.x1) / 2, y: s.y }, baseLevel + s.y, { tag: s.id }));
-  S.level({ x: endX + tail * 0.45, y: topLevel }, baseLevel + topLevel, { tag: "top", prefix: "TS " });
+  // Levels, falls and flight notes. A sloping landing has a level at each end.
+  S.level({ x: -lead * 0.55, y: 0 }, baseLevel, { tag: "bottom", prefix: hasStart ? "" : "BS " });
+  const markW = A.level * 2.8 + A.text * 3;
+  for (const s of profile) {
+    if (s.kind !== "landing") continue;
+    const len = s.s1 - s.s0;
+    const yAt = (x) => s.z0 + ((x - s.s0) / len) * (s.z1 - s.z0);
+    const mark = (x, z, prefix) => S.level({ x, y: yAt(x) }, baseLevel + z, { tag: s.id, prefix });
+    if (!sloped) mark((s.s0 + s.s1) / 2, s.z0, s.key === "start" ? "BS " : s.key === "end" ? "TS " : "");
+    else if (len > markW * 2.2) {
+      if (s.key !== "start") mark(s.s0 + A.level, s.z0, "TS ");
+      if (s.key !== "end") mark(s.s1 - markW, s.z1, "BS ");
+    } else mark((s.s0 + s.s1) / 2 - markW / 3, s.key === "end" ? s.z0 : s.z1, s.key === "end" ? "TS " : "BS ");
+    // the fall along the walk, under the surface; a sideways fall doesn't show in a section
+    const along = s.slope * Math.cos((s.flow * Math.PI) / 180);
+    if (Math.abs(along) > 0.05) {
+      const dir = along > 0 ? -1 : 1;
+      const mx = (s.s0 + s.s1) / 2;
+      const half = Math.min(0.42 * scale, len * 0.3);
+      const y = Math.min(s.z0, s.z1) - A.small * 1.1;
+      const tip = { x: mx + dir * half, y };
+      S.line(LAYERS.SLOPE, { x: mx - dir * half, y }, { x: tip.x - dir * A.arrow * 0.7, y }, s.id);
+      section.push({ t: "solid", layer: LAYERS.SLOPE, pts: [tip, { x: tip.x - dir * A.arrow * 0.7, y: y + A.arrow * 0.24 }, { x: tip.x - dir * A.arrow * 0.7, y: y - A.arrow * 0.24 }], tag: s.id });
+      S.text(LAYERS.SLOPE, { x: mx, y: y - A.small * 1.2 }, `${fmtCm(Math.abs(Math.round(along * 100) / 100))}%`, A.small, { tag: s.id });
+    }
+  }
+  S.level({ x: endX + tail * 0.35, y: topLevel }, baseLevel + topLevel, { tag: "top", prefix: hasEnd ? "" : "TS " });
   flightSpans.forEach((s) => {
-    const midX = (s.x0 + s.x1) / 2;
-    const midY = (s.y0 + s.y1) / 2;
+    const midX = (s.s0 + s.s1) / 2;
+    const midY = (s.z0 + s.z1) / 2;
     // above the pitch line of the flight, clear of the nosings
-    S.text(LAYERS.TEXT, { x: midX - A.text * 1.2, y: midY + riser + A.text * 1.2 }, `${s.r}R ${fmtCm(riser)}/${fmtCm(tread)}`, A.text, {
+    S.text(LAYERS.TEXT, { x: midX - A.text * 1.2, y: midY + riser + A.text * 1.2 }, flightNote(s.risers), A.text, {
       align: "right",
       valign: "baseline",
       tag: s.id,
@@ -606,9 +675,8 @@ export function buildStairDrawing(stair, { landingLength, width, turns = [], sta
     pieces,
     overlaps,
     footprint: { ...footprint, width: fw, height: fh },
-    levels: { flights: levels.map((l) => baseLevel + l), top: baseLevel + topLevel, base: baseLevel },
+    levels: { top: baseLevel + topLevel, base: baseLevel },
     hasTurns,
-    landingPieces,
   };
 }
 
@@ -662,60 +730,37 @@ export function primitiveBounds(prims) {
   return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
 }
 
-/** Mirror one turning landing at a time and return the first change that clears every overlap. */
-export function overlapFix(stair, opts) {
-  const turns = [...(opts.turns ?? [])];
-  for (let k = turns.length - 1; k >= 0; k--) {
-    if (!turns[k] || turns[k] === "straight") continue;
-    const tryTurns = [...turns];
-    tryTurns[k] = MIRROR[turns[k]];
-    if (findOverlaps(layoutPieces(stair, { ...opts, turns: tryTurns })).length === 0) return { landing: k, turn: tryTurns[k] };
-  }
-  return null;
-}
-
 // ---- Stairs that pass over themselves ----
 
 export const DEFAULT_HEADROOM = 210; // cm of clear height needed under a flight that passes overhead
 export const STRUCTURE = 20; // cm assumed between a walking surface and the underside of its slab
 
-/** Level (cm above the bottom) at the start of each flight. */
-export const flightStartLevels = (stair) => {
-  const out = [];
-  let acc = 0;
-  for (const r of stair.flights) {
-    out.push(acc);
-    acc += r * stair.riser;
-  }
-  return out;
-};
-
 /** Lowest and highest walking surface of a piece over a plan region (cm above the bottom). */
-function surfaceRange(piece, box, stair, starts) {
+function surfaceRange(piece, box) {
+  const corners = [
+    { x: box.minX, y: box.minY },
+    { x: box.maxX, y: box.minY },
+    { x: box.minX, y: box.maxY },
+    { x: box.maxX, y: box.maxY },
+  ];
   if (piece.kind === "landing") {
-    const l = starts[piece.index + 1];
-    return { min: l, max: l };
+    const z = corners.map((q) => landingLevel(piece, q));
+    return { min: Math.min(...z), max: Math.max(...z) };
   }
   const d = DIRS[piece.h];
-  const s = [
-    [box.minX, box.minY],
-    [box.maxX, box.minY],
-    [box.minX, box.maxY],
-    [box.maxX, box.maxY],
-  ].map(([x, y]) => Math.min(piece.length, Math.max(0, (x - piece.c.x) * d[0] + (y - piece.c.y) * d[1])));
-  const y0 = starts[piece.index];
-  // On tread k (between riser k and k+1) the surface is k+1 risers up; the last riser lands at the flight's end.
-  const at = (v) => y0 + stair.riser * Math.min(piece.risers, 1 + Math.floor(v / stair.tread + EPS));
-  // the far edge belongs to the tread before it, hence the small step back
-  return { min: at(Math.min(...s)), max: at(Math.max(0, Math.max(...s) - 1e-3)) };
+  const s = corners.map((q) => (q.x - piece.c.x) * d[0] + (q.y - piece.c.y) * d[1]);
+  const from = Math.min(...s);
+  const to = Math.max(...s);
+  const z = piece.treads.filter((t) => t.s1 > from + 1e-3 && t.s0 < to - 1e-3).map((t) => t.z);
+  if (z.length === 0) return { min: piece.z1, max: piece.z1 };
+  return { min: Math.min(...z), max: Math.max(...z) };
 }
 
 /**
  * Pieces that overlap in plan, with the clear height between them. Walking up, later pieces are
  * higher, so the later one of a pair is the one overhead. `ok` when the clearance is enough.
  */
-export function findCrossings(pieces, stair, { minHeadroom = DEFAULT_HEADROOM } = {}) {
-  const starts = flightStartLevels(stair);
+export function findCrossings(pieces, { minHeadroom = DEFAULT_HEADROOM } = {}) {
   const out = [];
   for (const [lower, upper] of findOverlaps(pieces)) {
     const region = {
@@ -724,64 +769,26 @@ export function findCrossings(pieces, stair, { minHeadroom = DEFAULT_HEADROOM } 
       minY: Math.max(lower.box.minY, upper.box.minY),
       maxY: Math.min(lower.box.maxY, upper.box.maxY),
     };
-    const upperLevel = surfaceRange(upper, region, stair, starts).min;
-    const lowerLevel = surfaceRange(lower, region, stair, starts).max;
+    const upperLevel = surfaceRange(upper, region).min;
+    const lowerLevel = surfaceRange(lower, region).max;
     const clearance = upperLevel - STRUCTURE - lowerLevel;
     out.push({ lower, upper, region, clearance, upperLevel, lowerLevel, ok: clearance >= minHeadroom - EPS });
   }
   return out;
 }
 
-/** Mirror one turning landing at a time; the first change that leaves no crossing short of headroom. */
-export function crossingFix(stair, opts) {
-  const turns = [...(opts.turns ?? [])];
+/**
+ * Mirror one turning landing at a time; the first change that leaves no crossing short of headroom.
+ * `rebuild(turns)` gives the stair with those turns.
+ */
+export function crossingFix(stair, rebuild, opts = {}) {
+  const turns = stair.turns;
   for (let k = turns.length - 1; k >= 0; k--) {
-    if (!turns[k] || turns[k] === "straight") continue;
+    if (turns[k] === "straight") continue;
     const tryTurns = [...turns];
     tryTurns[k] = MIRROR[turns[k]];
-    const crossings = findCrossings(layoutPieces(stair, { ...opts, turns: tryTurns }), stair, opts);
-    if (crossings.every((c) => c.ok)) return { landing: k, turn: tryTurns[k] };
+    const next = rebuild(tryTurns);
+    if (next && findCrossings(layoutPieces(next, opts), opts).every((c) => c.ok)) return { landing: k, turn: tryTurns[k] };
   }
   return null;
-}
-
-// ---- Landing lengths and filling the run ----
-
-/**
- * The stair with a length for every landing, and its run, fit and slope worked out from them.
- * Landings take their own length when one is set, else `base`. With `fill` and a run limit, the
- * landings without their own length share whatever run is left, so the stair ends on the limit.
- * A turning landing is never shorter than the stair is wide.
- */
-export function withLandings(stair, { base, overrides = {}, fill = false, availableRun = null, turns = [], width = 0 }) {
-  const n = stair.landings;
-  const own = (i) => (Number.isFinite(overrides[i]) ? overrides[i] : null);
-  const floor = (i) => (turns[i] && turns[i] !== "straight" ? width : 0);
-  const lengths = Array.from({ length: n }, (_, i) => Math.max(own(i) ?? base, floor(i)));
-  const treadRun = stair.treads * stair.tread;
-  const sum = (ls) => ls.reduce((a, b) => a + b, 0);
-  const auto = lengths.map((_, i) => i).filter((i) => own(i) == null);
-  let filled = 0;
-  if (fill && availableRun != null && auto.length > 0) {
-    const extra = availableRun - treadRun - sum(lengths);
-    if (extra > EPS) {
-      // whole centimetres each, any odd bit to the last one, so the stair ends on the limit
-      const each = Math.floor(extra / auto.length);
-      auto.forEach((i) => (lengths[i] += each));
-      lengths[auto[auto.length - 1]] += Math.round((extra - each * auto.length) * 1000) / 1000;
-      filled = extra;
-    }
-  }
-  const run = Math.round((treadRun + sum(lengths)) * 1000) / 1000;
-  return {
-    ...stair,
-    landingLengths: lengths,
-    landingAuto: lengths.map((_, i) => own(i) == null),
-    filled,
-    run,
-    fits: availableRun == null || run <= availableRun + EPS,
-    overBy: availableRun == null ? 0 : Math.round(Math.max(0, run - availableRun) * 1000) / 1000,
-    slopePct: run > 0 ? (stair.rise / run) * 100 : null,
-    slopeDeg: run > 0 ? (Math.atan2(stair.rise, run) * 180) / Math.PI : null,
-  };
 }

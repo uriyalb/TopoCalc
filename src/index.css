@@ -86,3 +86,10 @@
     @apply bg-background text-foreground;
   }
 }
+
+/* Stairs: "it is here", once, on a setting something else pointed to */
+@keyframes stairs-pulse {
+  0%, 60% { box-shadow: 0 0 0 4px #c026d3; background-color: rgb(232 121 249 / 0.25); }
+  100% { box-shadow: 0 0 0 4px transparent; }
+}
+.stairs-pulse { animation: stairs-pulse 1.4s ease-out 0.15s 1 both; }

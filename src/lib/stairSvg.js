@@ -11,9 +11,11 @@ const WEIGHTS = {
   "STAIR-DIM": 0.13,
   "STAIR-SECTION": 0.35,
   "STAIR-HIDDEN": 0.18,
+  "STAIR-SLOPE": 0.18,
 };
+const COLOURS = { "STAIR-WALKLINE": "#c00", "STAIR-SLOPE": "#0369a1" }; // red walking line, blue water
 const DASHES = { "STAIR-HIDDEN": "2.5 1.25" }; // mm on paper
-const ORDER = ["STAIR-SECTION", "STAIR-HIDDEN", "STAIR-OUTLINE", "STAIR-RISERS", "STAIR-WALKLINE", "STAIR-NUMBERS", "STAIR-LEVELS", "STAIR-TEXT", "STAIR-DIM"];
+const ORDER = ["STAIR-SECTION", "STAIR-HIDDEN", "STAIR-OUTLINE", "STAIR-RISERS", "STAIR-WALKLINE", "STAIR-NUMBERS", "STAIR-SLOPE", "STAIR-LEVELS", "STAIR-TEXT", "STAIR-DIM"];
 
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const r3 = (v) => Math.round(v * 1000) / 1000;
@@ -45,7 +47,7 @@ export function toSvg(drawings, { scale = 50, margin = 10 } = {}) {
   for (const d of drawings) {
     for (const p of d.prims) {
       const o = d.offset;
-      const ink = p.layer === "STAIR-WALKLINE" ? "#c00" : "#000"; // red walking line, as in CAD
+      const ink = COLOURS[p.layer] ?? "#000";
       const tx = (q) => ({ x: X(q.x + o.x), y: Y(q.y + o.y) });
       let el = "";
       if (p.t === "line") {
@@ -77,7 +79,7 @@ export function toSvg(drawings, { scale = 50, margin = 10 } = {}) {
     .concat(Object.keys(byLayer).filter((l) => !ORDER.includes(l)))
     .map((l) => {
       const sw = WEIGHTS[l] ?? 0.18;
-      const colour = l === "STAIR-WALKLINE" ? "#c00" : "#000"; // red walking line, as in CAD
+      const colour = COLOURS[l] ?? "#000";
       const dash = DASHES[l] ? ` stroke-dasharray="${DASHES[l]}"` : "";
       return `  <g id="${l}" fill="none" stroke="${colour}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"${dash}>\n    ${byLayer[l].join("\n    ")}\n  </g>`;
     })
